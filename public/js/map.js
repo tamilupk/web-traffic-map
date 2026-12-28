@@ -258,127 +258,123 @@ function getDeviceIcon(deviceType) {
   return Object.hasOwn(DEVICE_ICONS, deviceType) ? DEVICE_ICONS[deviceType] : DEVICE_ICONS.unknown;
 }
 
-/**
- * Group logs by domain, status, method, device, IP
- * @param {Array} logs - Array of log entries
- * @returns {Array} Grouped log entries
- */
-function groupLogs(logs) {
-  const groups = {};
+// Group totals come from the full selection. Only fetch the visible page and
+// the paths a visitor actually expands.
+let modalRequest = 0;
 
-  logs.forEach(log => {
-    const key = `${log.host}|${log.status}|${log.method}|${log.device_type}|${log.client_ip}`;
-    if (!groups[key]) {
-      groups[key] = {
-        host: log.host,
-        status: log.status,
-        method: log.method,
-        device_type: log.device_type,
-        client_ip: log.client_ip,
-        isp: log.isp || '-',
-        paths: [],
-        count: 0
-      };
-    }
-    groups[key].paths.push({
-      path: log.path,
-      timestamp: log.timestamp
-    });
-    groups[key].count++;
-  });
-
-  return Object.values(groups).sort((a, b) => b.count - a.count);
-}
-
-/**
- * Show detailed data for a location in modal
- * @param {Object} location - Location data
- */
 async function showLocationData(location) {
-  // Close any open popup
   map.closePopup();
-
-  // Build filter params based on location
   const params = { ...AppState.filters, mapped: !location.unmapped };
   if (location.client_ip) {
     params.exact_ip = location.client_ip;
-  } else {
-    if (location.country_code) params.country = location.country_code;
-    if (location.region) params.region = location.region;
-    if (location.city) params.city = location.city;
-  }
-
-  const title = location.unmapped ? 'Without a location' :
-    location.client_ip || location.city || location.region || location.country || 'Unknown Location';
-  document.getElementById('modal-title').textContent = `${location.country_flag || ''} ${title} · Requests`;
-
-  // Show modal with loading state
-  const modal = document.getElementById('data-modal');
-  const tableBody = document.getElementById('modal-table-body');
-  tableBody.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 20px;">Loading...</td></tr>';
-  modal.classList.add('active');
-
-  try {
-    // Fetch detailed logs for this location
-    const result = await fetchAPI('logs', { ...params, limit: 1000 });
-
-    if (result.success && result.data.length > 0) {
-      const groupedLogs = groupLogs(result.data);
-
-      tableBody.innerHTML = groupedLogs.map((group, index) => {
-        const pathRows = group.paths.map(p => `
-          <tr class="path-row" data-group="${index}">
-            <td></td>
-            <td colspan="6" class="path-cell-expanded">
-              <span class="path-time">${formatDateTime(p.timestamp)}</span>
-              <span class="path-text">${escapeHtml(p.path)}</span>
-            </td>
-            <td></td>
-          </tr>
-        `).join('');
-
-        return `
-          <tr class="group-row" data-group="${index}" onclick="togglePathRows(${index})">
-            <td class="expand-cell"><span class="expand-icon">▶</span></td>
-            <td class="domain-cell">${escapeHtml(group.host)}</td>
-            <td><span class="status-badge status-${getStatusClass(group.status)}">${escapeHtml(group.status)}</span></td>
-            <td><span class="method-badge">${escapeHtml(group.method)}</span></td>
-            <td class="device-cell" title="${escapeHtml(group.device_type)}">${getDeviceIcon(group.device_type)}</td>
-            <td class="ip-cell">${escapeHtml(group.client_ip)}</td>
-            <td class="isp-cell" title="${escapeHtml(group.isp)}">${escapeHtml(truncateText(group.isp, 20))}</td>
-            <td class="count-cell">${escapeHtml(group.count)}</td>
-          </tr>
-          ${pathRows}
-        `;
-      }).join('');
-    } else {
-      tableBody.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 20px;">No data found</td></tr>';
+  } else if (!location.unmapped) {
+    for (const [field, filter] of [['country_code', 'country'], ['region', 'region'], ['city', 'city']]) {
+      if (location[field]) params[filter] = location[field];
+      else if (location[field] === null) params[filter + '_missing'] = true;
     }
+  }
+  const title = location.unmapped ? 'Without a location' :
+    location.client_ip || location.city || location.region || location.country || 'Unknown location';
+  document.getElementById('modal-title').textContent = `${location.country_flag || ''} ${title} · Requests`.trim();
+  document.getElementById('request-summary').textContent = '';
+  document.getElementById('data-modal').classList.add('active');
+  await loadGroups(params, 0);
+}
+
+function pageRange(page, total) {
+  return `${formatNumber(page.offset + 1)}–${formatNumber(page.offset + page.data.length)} of ${formatNumber(total)}`;
+}
+
+async function loadGroups(params, offset) {
+  const request = ++modalRequest;
+  const body = document.getElementById('modal-table-body');
+  const footer = document.querySelector('.request-footer');
+  footer.hidden = true;
+  body.innerHTML = '<tr><td colspan="8">Loading requests…</td></tr>';
+  try {
+    const page = await fetchAPI('request-groups', { ...params, offset });
+    if (request !== modalRequest) return;
+    const { total, unique_ips, groups, limit, data } = page;
+    params.through = page.through;
+    document.getElementById('request-summary').textContent =
+      `${formatNumber(total)} ${total === 1 ? 'request' : 'requests'} · ${formatNumber(unique_ips)} unique ${unique_ips === 1 ? 'IP' : 'IPs'}`;
+    if (!data.length) {
+      body.innerHTML = '<tr><td colspan="8">No matching requests</td></tr>';
+      return;
+    }
+    body.replaceChildren();
+    for (const group of data) appendGroup(body, group, params);
+    body.closest('.modal-body').scrollTop = 0;
+    const prev = document.getElementById('prev-groups');
+    const next = document.getElementById('next-groups');
+    prev.disabled = offset === 0;
+    next.disabled = offset + limit >= groups;
+    prev.onclick = () => loadGroups(params, Math.max(0, offset - limit));
+    next.onclick = () => loadGroups(params, offset + limit);
+    document.getElementById('group-range').textContent = pageRange(page, groups) + ' groups';
+    footer.hidden = groups <= limit;
   } catch (error) {
-    console.error('Error fetching location data:', error);
-    tableBody.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 20px; color: #ef4444;">Error loading data</td></tr>';
+    if (request !== modalRequest) return;
+    body.innerHTML = '<tr><td colspan="8">Could not load requests. <button>Try again</button></td></tr>';
+    body.querySelector('button').onclick = () => loadGroups(params, offset);
   }
 }
 
-/**
- * Toggle visibility of path rows for a group
- * @param {number} groupIndex - Group index
- */
-function togglePathRows(groupIndex) {
-  const groupRow = document.querySelector(`.group-row[data-group="${groupIndex}"]`);
-  const pathRows = document.querySelectorAll(`.path-row[data-group="${groupIndex}"]`);
-  const expandIcon = groupRow.querySelector('.expand-icon');
+function appendGroup(body, group, params) {
+  const row = body.insertRow();
+  row.className = 'group-row';
+  const provider = group.isp || group.network || 'Unknown';
+  const label = !group.isp && group.network ? '<small>Network operator</small>' : '';
+  row.innerHTML = `
+    <td><button class="expand-icon" aria-label="Show paths" aria-expanded="false">▶</button></td>
+    <td class="domain-cell">${escapeHtml(group.host)}</td>
+    <td><span class="status-${getStatusClass(group.status)}">${escapeHtml(group.status)}</span></td>
+    <td><span class="method-badge">${escapeHtml(group.method)}</span></td>
+    <td class="device-cell" title="${escapeHtml(group.device_type)}">${getDeviceIcon(group.device_type)}</td>
+    <td class="ip-cell">${escapeHtml(group.client_ip)}</td>
+    <td class="isp-cell" title="${escapeHtml(provider)}">${escapeHtml(provider)}${label}</td>
+    <td class="count-cell">${formatNumber(group.count)}</td>`;
+  const button = row.querySelector('button');
+  let paths;
+  row.addEventListener('click', () => {
+    const expanded = row.classList.toggle('expanded');
+    button.setAttribute('aria-expanded', String(expanded));
+    button.setAttribute('aria-label', expanded ? 'Hide paths' : 'Show paths');
+    if (!paths) {
+      paths = document.createElement('tr');
+      paths.className = 'path-row';
+      const cell = paths.insertCell();
+      cell.colSpan = 8;
+      row.after(paths);
+      loadPaths(cell, group, params, 0);
+    }
+    paths.classList.toggle('visible', expanded);
+  });
+}
 
-  const isExpanded = groupRow.classList.contains('expanded');
-
-  if (isExpanded) {
-    groupRow.classList.remove('expanded');
-    expandIcon.textContent = '▶';
-    pathRows.forEach(row => row.classList.remove('visible'));
-  } else {
-    groupRow.classList.add('expanded');
-    expandIcon.textContent = '▼';
-    pathRows.forEach(row => row.classList.add('visible'));
+async function loadPaths(cell, group, params, offset) {
+  cell.textContent = 'Loading paths…';
+  try {
+    const page = await fetchAPI('request-groups/' + group.group_id + '/paths', { ...params, offset });
+    if (!page.data.length) {
+      cell.textContent = 'This selection changed. Reopen the request list to refresh.';
+      return;
+    }
+    cell.innerHTML = '<div class="path-pager"><span></span><button>Previous paths</button><button>Next paths</button></div><div class="path-list"></div>';
+    const pager = cell.querySelector('.path-pager');
+    pager.hidden = group.count <= page.limit;
+    pager.querySelector('span').textContent = pageRange(page, group.count);
+    const [prev, next] = pager.querySelectorAll('button');
+    prev.disabled = offset === 0;
+    next.disabled = offset + page.limit >= group.count;
+    prev.onclick = () => loadPaths(cell, group, params, offset - page.limit);
+    next.onclick = () => loadPaths(cell, group, params, offset + page.limit);
+    cell.querySelector('.path-list').innerHTML = page.data.map(entry => `
+      <div><span class="path-time">${formatDateTime(entry.timestamp)}</span>
+      <span class="path-text">${escapeHtml(entry.path)}</span></div>`).join('');
+  } catch (error) {
+    cell.innerHTML = 'Could not load paths. <button>Try again</button>';
+    cell.querySelector('button').onclick = () => loadPaths(cell, group, params, offset);
   }
 }
 
@@ -409,28 +405,6 @@ function getStatusClass(status) {
   if (status >= 500) return 'server-error';
   return 'unknown';
 }
-
-/**
- * Truncate path for display
- * @param {string} path - Request path
- * @returns {string} Truncated path
- */
-function truncatePath(path) {
-  if (!path) return '-';
-  return path.length > 40 ? path.substring(0, 37) + '...' : path;
-}
-
-/**
- * Truncate text to specified length
- * @param {string} text - Text to truncate
- * @param {number} maxLength - Maximum length
- * @returns {string} Truncated text
- */
-function truncateText(text, maxLength) {
-  if (!text) return '-';
-  return text.length > maxLength ? text.substring(0, maxLength - 3) + '...' : text;
-}
-
 
 // Many IPs resolve to the same city center. Give them one bubble with a
 // selectable list of addresses instead of stacking inaccessible markers.

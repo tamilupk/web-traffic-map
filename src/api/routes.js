@@ -19,6 +19,7 @@ const {
 } = require('./auth-handlers');
 const {
   handleGetLogs,
+  handleRequestDetails,
   handleGetStats,
   handleGetLocations,
   handleGetDomains,
@@ -69,6 +70,8 @@ function createApiRoutes() {
 
   // Log queries
   protectedApi.get('/logs', handleGetLogs);
+  protectedApi.get('/request-groups', handleRequestDetails);
+  protectedApi.get('/request-groups/:group/paths', handleRequestDetails);
 
   // Statistics
   protectedApi.get('/stats', handleGetStats);

@@ -204,7 +204,22 @@ nav a[aria-current] { color: var(--accent); border-color: var(--accent) }
 .modal { width: min(100%,1080px); max-height: 85dvh; background: white; border-radius: 15px; overflow: hidden; display: flex; flex-direction: column }
 .modal-header { padding: 18px 22px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere }
 #modal-close { font-size: 25px; line-height: 1; color: var(--muted) }
-.modal-body { overflow: auto }
+.modal-body { overflow: auto; overscroll-behavior: contain }
+#request-summary { margin-top: 4px }
+.request-footer { display: flex; align-items: center; gap: 12px; padding: 13px 20px; border-top: 1px solid var(--line); font-size: 13px }
+#group-range { margin-right: auto; color: var(--muted) }
+.request-footer button, .path-pager button { color: var(--accent); padding: 4px 6px }
+.request-footer button:disabled, .path-pager button:disabled { color: var(--muted); cursor: default }
+.path-pager { display: flex; align-items: center; gap: 8px; color: var(--muted); margin: 6px 0 }
+.path-list { overflow-y: auto; max-height: 36dvh; overscroll-behavior: contain }
+.path-list > div { padding: 5px 0 }
+.isp-cell { max-width: 200px; overflow: hidden; text-overflow: ellipsis }
+.isp-cell small { display: block; font-size: 10px }
+.data-table .count-cell, .data-table th:last-child { text-align: right; padding-right: 20px }
+@media (max-width: 520px) {
+  .request-footer { gap: 4px; padding: 10px; font-size: 12px }
+}
+
 .data-table { border-collapse: collapse; width: 100%; font-size: 12px; text-align: left }
 .data-table th, .data-table td { padding: 12px 9px; border-bottom: 1px solid var(--line); white-space: nowrap }
 .data-table th { color: var(--muted); font-weight: 500; background: var(--soft); position: sticky; top: 0 }

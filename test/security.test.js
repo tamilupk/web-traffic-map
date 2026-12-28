@@ -219,12 +219,15 @@ test('security and existing traffic workflows', async t => {
     assert.equal(w.document.querySelector('#snackbar-container .snackbar-value').getAttribute('title'), payload);
     w.populateCountryFilter([{ country_code: 'TT', country: 'Test & Country', country_flag: '' }]);
     assert.equal(w.document.querySelector('#filter-country option[value="TT"]').textContent, ' Test & Country');
-    w.fetchAPI = async () => ({ success: true, data: [{ host: payload, status: 200, method: payload, device_type: payload, client_ip: payload, isp: payload, path: payload, timestamp: new Date().toISOString() }] });
+    w.fetchAPI = async () => ({ success: true, total: 1, unique_ips: 1, groups: 1, offset: 0, limit: 50, data: [{ group_id: 1, count: 1, host: payload, status: 200, method: payload, device_type: payload, client_ip: payload, isp: payload, path: payload, timestamp: new Date().toISOString() }] });
     run(dom, 'map = { closePopup() {} };');
     await openData(location);
     assert.equal(w.document.querySelectorAll('#modal-table-body img,#modal-table-body [onmouseover]').length, 0);
     assert.equal(w.document.querySelector('.method-badge').textContent, payload);
-    w.togglePathRows(0);
+    w.document.querySelector('.expand-icon').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(w.document.querySelector('.path-text').textContent, payload);
+    assert.equal(w.document.querySelectorAll('#modal-table-body img,#modal-table-body [onmouseover]').length, 0);
     assert.ok(w.document.querySelector('.path-row').classList.contains('visible'));
     assert.equal(w.safeInviteUrl('javascript:alert(1)'), '#');
     assert.equal(w.safeInviteUrl('https://evil.example/register'), '#');

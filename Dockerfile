@@ -7,6 +7,11 @@ RUN wget -q -O /city.gz https://download.db-ip.com/free/dbip-city-lite-2026-12.m
   && gzip -dc /city.gz > /city.mmdb \
   && echo "dc396b232a99182db699de768ac8348556b8c6a4c7c5b2bd50620c521560a9dd  /city.mmdb" | sha256sum -c -
 
+# DB-IP ASN Lite (CC BY 4.0) for unknown network operators.
+RUN wget -q -O /asn.gz https://download.db-ip.com/free/dbip-asn-lite-2026-12.mmdb.gz \
+  && gzip -dc /asn.gz > /asn.mmdb \
+  && echo "c9d3c3f57a9dc394e754094f5ff8d596857066efd4a5a862afe817bc97b98f66  /asn.mmdb" | sha256sum -c -
+
 # Build stage
 FROM node:24-alpine AS builder
 
@@ -30,7 +35,9 @@ RUN apk add --no-cache curl
 # Copy node_modules from builder
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=geodata /city.mmdb ./city.mmdb
+COPY --from=geodata /asn.mmdb ./asn.mmdb
 ENV GEO_CITY_DB=/app/city.mmdb
+ENV GEO_ASN_DB=/app/asn.mmdb
 
 # Copy application files
 COPY package*.json ./

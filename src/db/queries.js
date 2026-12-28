@@ -103,19 +103,18 @@ function trafficFilters(filters) {
     params.ip = `%${filters.ip}%`;
   }
 
-  if (filters.country) {
-    conditions.push('g.country_code = @country');
-    params.country = filters.country;
+  for (const [key, column] of [['country', 'country_code'], ['region', 'region'], ['city', 'city']]) {
+    if (filters[key]) {
+      conditions.push(`g.${column} = @${key}`);
+      params[key] = filters[key];
+    } else if (filters[key + '_missing']) {
+      conditions.push(`g.${column} IS NULL`);
+    }
   }
 
-  if (filters.region) {
-    conditions.push('g.region = @region');
-    params.region = filters.region;
-  }
-
-  if (filters.city) {
-    conditions.push('g.city = @city');
-    params.city = filters.city;
+  if (filters.through !== undefined) {
+    conditions.push('l.id <= @through');
+    params.through = filters.through;
   }
 
   if (filters.home_only) {
@@ -168,6 +167,51 @@ function queryLogs(filters = {}) {
   params.offset = offset;
 
   return db.prepare(sql).all(params);
+}
+
+// Count the whole selection before paging. Keep newly ingested rows out of
+// subsequent pages and use the newest ID in a group as its stable handle.
+function getRequestGroups(filters, through, offset = 0) {
+  const db = getDatabase();
+  const limit = 50;
+  through ??= db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM logs').get().id;
+  const { whereClause, params } = trafficFilters({ ...filters, through });
+  const rows = db.prepare(`
+    WITH grouped AS MATERIALIZED (
+      SELECT MAX(l.id) AS group_id, l.host, l.status, l.method, l.device_type,
+             l.client_ip, g.isp, COUNT(*) AS count
+      FROM logs l LEFT JOIN geo_cache g ON l.client_ip = g.ip
+      ${whereClause}
+      GROUP BY l.host, l.status, l.method, l.device_type, l.client_ip
+    )
+    SELECT * FROM (
+      SELECT COUNT(*) AS groups, COALESCE(SUM(count), 0) AS total,
+             COUNT(DISTINCT client_ip) AS unique_ips FROM grouped
+    ) LEFT JOIN (
+      SELECT * FROM grouped ORDER BY count DESC, group_id DESC LIMIT @limit OFFSET @offset
+    ) ON 1
+    ORDER BY count DESC, group_id DESC
+  `).all({ ...params, limit, offset });
+  const { groups, total, unique_ips } = rows[0];
+  const data = rows[0].group_id == null ? [] : rows.map(({ groups, total, unique_ips, ...row }) => row);
+  return { total, unique_ips, groups, through, limit, offset, data };
+}
+
+// Fetch paths only for an expanded group. IS also matches nullable log fields.
+function getRequestPaths(filters, groupId, offset = 0) {
+  const { whereClause, params } = trafficFilters({ ...filters, through: groupId });
+  const limit = 50;
+  const data = getDatabase().prepare(`
+    SELECT l.timestamp, l.path
+    FROM logs ref JOIN logs l ON l.client_ip = ref.client_ip
+      AND l.host IS ref.host AND l.status IS ref.status
+      AND l.method IS ref.method AND l.device_type IS ref.device_type
+    LEFT JOIN geo_cache g ON l.client_ip = g.ip
+    ${whereClause} AND ref.id = @through
+    ORDER BY l.timestamp_unix DESC, l.id DESC
+    LIMIT @limit OFFSET @offset
+  `).all({ ...params, limit, offset });
+  return { limit, offset, data };
 }
 
 /**
@@ -710,6 +754,8 @@ module.exports = {
   insertLog,
   insertLogs,
   queryLogs,
+  getRequestGroups,
+  getRequestPaths,
   getStats,
   getLocationData,
   getDomains,

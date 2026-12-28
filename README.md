@@ -38,15 +38,19 @@ docker compose exec web-traffic-map node scripts/promote-admin.js admin@example.
 Sign out from the account menu and sign back in. Use **Access** to invite others.
 If the map is empty, check the date range, log mount and unmapped count.
 
+**View requests** counts the entire selection. Page through groups of matching
+domain, status, method, device and IP, then expand a row to browse its paths.
+One IP can appear in multiple groups.
+
 ## Configuration and updates
 
 - [All settings](.env.example) are optional except the log path for your installation.
   Back up `TRAFFIC_DATA_PATH` (default `./data`). It holds the database, passkeys,
   signing secret and log offsets. Keep it separate from the read-only log mount.
 - By default ipwhois.app receives public visitor IPs. Set `GEO_LOCAL_ONLY=true` for
-  local lookups without ISP data. The [Docker image](https://hub.docker.com/r/tamilupk/web-traffic-map)
+  local lookups. Missing ISP names use separately labeled network operators. The [Docker image](https://hub.docker.com/r/tamilupk/web-traffic-map)
   includes the unmodified December 2026 [DB-IP City Lite](https://db-ip.com/db/download/ip-to-city-lite)
-  database ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). IP locations are approximate.
+  and [ASN Lite](https://db-ip.com/db/download/ip-to-asn-lite) databases ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). IP locations are approximate.
 - The overview uses bundled [Natural Earth](https://www.naturalearthdata.com/) data.
   Closer views request [OpenStreetMap tiles](https://operations.osmfoundation.org/policies/tiles/)
   or CARTO tiles if you set a browser-visible, domain-restricted `CARTO_BASEMAP_API_KEY`.

@@ -7,12 +7,15 @@
 const {
   getTrafficRevision,
   queryLogs,
+  getRequestGroups,
+  getRequestPaths,
   getStats,
   getLocationData,
   getDomains,
   getCountries,
   getThreatTimeline
 } = require('../db/queries');
+const { networkOwner } = require('../geo/network');
 const { getWatcherStatus } = require('../ingestion/watcher');
 const { getQueueStatus, processUngelocatedIps } = require('../geo/lookup');
 const { getThreatStatus, setAnalyzerEnabled, rescanThreats } = require('../ingestion/threat-worker');
@@ -72,18 +75,41 @@ function trafficFilters(c) {
   };
 }
 
-/**
- * Handle GET /api/logs
- * Returns filtered log entries with geo data
- * @param {Context} c - Hono context
- * @returns {Response} JSON response
- */
-function handleGetLogs(c) {
+function logFilters(c) {
   const mapped = c.req.query('mapped');
-  const filters = {
+  return {
     ...trafficFilters(c),
     exact_ip: c.req.query('exact_ip'),
     mapped: mapped === 'true' ? true : mapped === 'false' ? false : undefined,
+    country_missing: c.req.query('country_missing') === 'true',
+    region_missing: c.req.query('region_missing') === 'true',
+    city_missing: c.req.query('city_missing') === 'true'
+  };
+}
+
+function handleRequestDetails(c) {
+  const group = c.req.param('group');
+  const id = group ?? c.req.query('through');
+  const offset = Number(c.req.query('offset') ?? 0);
+  if (!Number.isSafeInteger(offset) || offset < 0 ||
+      (id !== undefined && (!Number.isSafeInteger(Number(id)) || Number(id) < 0))) {
+    return c.json({ success: false, error: 'Invalid page or group.' }, 400);
+  }
+  const filters = logFilters(c);
+  const page = group === undefined
+    ? getRequestGroups(filters, id === undefined ? undefined : Number(id), offset)
+    : getRequestPaths(filters, Number(group), offset);
+  if (group === undefined) {
+    for (const row of page.data) {
+      if (!row.isp) row.network = networkOwner(row.client_ip);
+    }
+  }
+  return c.json({ success: true, ...page });
+}
+
+function handleGetLogs(c) {
+  const filters = {
+    ...logFilters(c),
     limit: parseInt(c.req.query('limit'), 10) || 1000,
     offset: parseInt(c.req.query('offset'), 10) || 0
   };
@@ -230,6 +256,7 @@ async function handleProcessGeo(c) {
 
 module.exports = {
   handleGetLogs,
+  handleRequestDetails,
   handleGetStats,
   handleGetLocations,
   handleGetDomains,
