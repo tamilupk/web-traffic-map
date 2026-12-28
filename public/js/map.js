@@ -26,6 +26,7 @@ function initMap(cartoBasemapApiKey = '') {
     maxBounds: [[-85, -195], [85, 195]], maxBoundsViscosity: 0.9
   });
   map.attributionControl.setPrefix(false);
+  enableTrackpadPinch(map);
   map.attributionControl.addAttribution('<a href="https://db-ip.com/">IP Geolocation by DB-IP</a>');
   L.control.zoom({ position: 'bottomright' }).addTo(map);
   const carto = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
@@ -55,7 +56,16 @@ function initMap(cartoBasemapApiKey = '') {
   markersLayer = L.layerGroup().addTo(map);
 
   // Handle zoom changes
-  map.on('zoomend', handleZoomChange);
+  let refresh;
+  map.on('zoomend', () => {
+    const zoom = map.getZoom();
+    updateZoomIndicator(zoom);
+    // A fast pinch can cross several aggregation levels in a single gesture.
+    clearTimeout(refresh);
+    if (getAggregationLevel(zoom) !== AppState.level) {
+      refresh = setTimeout(() => loadLocations(), 90);
+    }
+  });
 
   // Initial zoom level display
   updateZoomIndicator(map.getZoom());
@@ -82,14 +92,57 @@ async function loadWorld(layer) {
   }
 }
 
-/**
- * Handle zoom level changes
- */
-function handleZoomChange() {
-  const zoom = map.getZoom();
-  updateZoomIndicator(zoom);
-  // All points are already loaded. Panning an open popup shouldn't close it.
-  if (getAggregationLevel(zoom) !== AppState.level) loadLocations();
+// Desktop trackpads send small Ctrl+wheel deltas or Safari scale gestures.
+// Bypass Leaflet's mouse-wheel normalization and animation for pinches only.
+function enableTrackpadPinch(view) {
+  const container = view.getContainer();
+  const options = { capture: true, passive: false };
+  const gain = 3;
+  let frame, anchor, gestureScale;
+  let pending = 0;
+
+  function zoomBy(event, levels) {
+    pending += levels;
+    anchor = Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
+      ? view.mouseEventToContainerPoint(event) : view.getSize().divideBy(2);
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = null;
+      const zoom = view.getZoom();
+      const target = Math.max(view.getMinZoom(), Math.min(view.getMaxZoom(), zoom + pending));
+      const snap = view.options.zoomSnap;
+      const next = Math.round(target / snap) * snap;
+      // Keep small movements that didn't make it to the next zoom step.
+      pending = target - next;
+      if (next !== zoom) view.setZoomAround(anchor, next, { animate: false });
+    });
+  }
+
+  container.addEventListener('wheel', event => {
+    if (!event.ctrlKey || event.deltaMode !== 0) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    // Pixel-mode pinch deltas represent a logarithmic change in scale.
+    if (!gestureScale) zoomBy(event, -event.deltaY * gain / (100 * Math.LN2));
+  }, options);
+
+  // Safari reports cumulative scale. Leave touchscreens to Leaflet's touch handler.
+  container.addEventListener('gesturestart', event => {
+    if (!window.matchMedia('(pointer: fine)').matches) return;
+    event.preventDefault();
+    gestureScale = event.scale || 1;
+  }, options);
+  container.addEventListener('gesturechange', event => {
+    if (!gestureScale || !(event.scale > 0)) return;
+    event.preventDefault();
+    zoomBy(event, gain * Math.log2(event.scale / gestureScale));
+    gestureScale = event.scale;
+  }, options);
+  container.addEventListener('gestureend', event => {
+    if (!gestureScale) return;
+    event.preventDefault();
+    gestureScale = null;
+  }, options);
 }
 
 /**
