@@ -5,6 +5,7 @@
  */
 
 const { saveThreatIncident } = require('../db/queries');
+const { getLlmStatus, requestAnalysis } = require('./llm');
 const { redactSecrets } = require('./redact');
 
 /**
@@ -16,11 +17,7 @@ const { redactSecrets } = require('./redact');
  * @returns {Promise<boolean>} True if a threat was found and saved
  */
 async function analyzeIpBehavior(ip, requests, timestamp, host) {
-  const apiUrl = process.env.OPEN_AI_API_URL || 'https://openrouter.ai/api/v1/chat/completions';
-  const apiKey = process.env.OPEN_AI_API_KEY;
-  const modelName = process.env.OPEN_AI_API_MODEL;
-
-  if (!apiUrl || !apiKey || !modelName) {
+  if (!getLlmStatus().configured) {
     return runHeuristicAnalysis(ip, requests, timestamp, host);
   }
 
@@ -48,61 +45,22 @@ async function analyzeIpBehavior(ip, requests, timestamp, host) {
     }
   `;
 
-  try {
-    const response = await fetch(apiUrl, {
-      signal: AbortSignal.timeout(30000),
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`,
-        'HTTP-Referer': 'https://github.com/tamilupk/web-traffic-map',
-        'X-Title': 'Web Traffic Map'
-      },
-      body: JSON.stringify({
-        model: modelName,
-        messages: [{ role: 'user', content: prompt }]
-      })
-    });
-
-    if (!response.ok) {
-      throw new Error(`API returned status: ${response.status} ${response.statusText}`);
-    }
-
-    const data = await response.json();
-    const fullText = data.choices?.[0]?.message?.content || '';
-
-    let content;
-    try {
-      // Handle cases where the model wraps JSON in markdown blocks
-      const jsonMatch = fullText.match(/\{[\s\S]*\}/);
-      const cleanText = jsonMatch ? jsonMatch[0] : fullText;
-      content = JSON.parse(cleanText);
-    } catch (parseError) {
-      console.error(`LLM Parse error for ${ip}:`, parseError.message);
-      return runHeuristicAnalysis(ip, requests, timestamp, host);
-    }
-
-    if (content.threat_found) {
-      console.log(`\n    🚩 [AI] Threat Detected: ${ip} -> ${host} (Level: ${content.threat_level.toUpperCase()})`);
-      saveThreatIncident({
-        ip,
-        host,
-        incident_date: new Date(timestamp * 1000).toISOString(),
-        incident_unix: timestamp,
-        risk_score: content.risk_score,
-        threat_level: content.threat_level,
-        summary: content.summary,
-        explanation: content.explanation || content.summary,
-        findings: content.findings,
-        request_count: requests.length
-      });
-      return true;
-    }
-  } catch (error) {
-    console.error(`\n    ⚠️ [AI] Analysis failed for ${ip}:`, error.message);
-    return runHeuristicAnalysis(ip, requests, timestamp, host);
-  }
-  return false;
+  const content = await requestAnalysis(prompt);
+  if (!content) return runHeuristicAnalysis(ip, requests, timestamp, host);
+  if (!content.threat_found) return false;
+  saveThreatIncident({
+    ip,
+    host,
+    incident_date: new Date(timestamp * 1000).toISOString(),
+    incident_unix: timestamp,
+    risk_score: content.risk_score,
+    threat_level: content.threat_level,
+    summary: content.summary,
+    explanation: content.explanation || content.summary,
+    findings: content.findings,
+    request_count: requests.length
+  });
+  return true;
 }
 
 /**

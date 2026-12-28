@@ -135,10 +135,18 @@ function calculateBubbleSize(count, maxCount) {
   return window.innerWidth <= 600 ? 13 + 23 * scale : diameter;
 }
 
-function createBubbleMarker(location, size) {
+// Use the same scale for bubbles and their legend.
+function markerColor(count, maxCount) {
+  const ratio = count / maxCount;
+  if (ratio >= 0.5) return '#5455b9';
+  if (ratio >= 0.15) return '#276eb6';
+  return '#057d68';
+}
+
+function createBubbleMarker(location, size, maxCount) {
   const icon = L.divIcon({
     className: 'bubble-marker-container',
-    html: `<div class="bubble-marker">${size >= 22 ? formatCompactNumber(location.request_count) : ''}</div>`,
+    html: `<div class="bubble-marker" style="--point:${markerColor(location.request_count, maxCount)}">${size >= 22 ? formatCompactNumber(location.request_count) : ''}</div>`,
     iconSize: [size, size],
     iconAnchor: [size / 2, size / 2]
   });
@@ -458,7 +466,7 @@ function updateMapMarkers(locations, fit = false) {
   const maxCount = markers.reduce((max, point) => Math.max(max, point.request_count), 0);
   for (const point of markers) {
     const size = calculateBubbleSize(point.request_count, maxCount);
-    markersLayer.addLayer(createBubbleMarker(point, size));
+    markersLayer.addLayer(createBubbleMarker(point, size, maxCount));
   }
 
   const message = document.getElementById('map-message');
@@ -470,6 +478,7 @@ function updateMapMarkers(locations, fit = false) {
   if (maxCount) {
     for (const count of new Set([1, Math.ceil(maxCount / 4), maxCount])) {
       const item = document.createElement('span');
+      item.style.setProperty('--point', markerColor(count, maxCount));
       item.style.setProperty('--diameter', calculateBubbleSize(count, maxCount) / 3 + 'px');
       item.textContent = formatCompactNumber(count);
       legend.appendChild(item);

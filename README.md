@@ -50,8 +50,13 @@ If the map is empty, check the date range, log mount and unmapped count.
 - The overview uses bundled [Natural Earth](https://www.naturalearthdata.com/) data.
   Closer views request [OpenStreetMap tiles](https://operations.osmfoundation.org/policies/tiles/)
   or CARTO tiles if you set a browser-visible, domain-restricted `CARTO_BASEMAP_API_KEY`.
-- Threat checks run locally unless you set both `OPEN_AI_API_KEY` and `OPEN_AI_API_MODEL`.
-  That sends request metadata, including IPs and paths, to the configured provider.
+- New installs start with analysis paused. An admin can select **Threats → Enable analysis**
+  to check existing and incoming logs. Pausing keeps the map and past incidents available.
+  The setting persists across restarts. Upgrades retain the previous active behavior.
+- Analysis uses local rules unless you set both `OPEN_AI_API_KEY` and `OPEN_AI_API_MODEL`.
+  Enabling LLM analysis sends request metadata, including IPs and paths, to the provider.
+  Use **Test connection** to check the model with a sample prompt while paused.
+  Provider failures show a warning under **Threats** and fall back to local rules.
   Keep real logs, databases, invitation links and `.env` private.
 
 Update with `docker compose pull && docker compose up -d`. Check `/health` after startup.

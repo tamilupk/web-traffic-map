@@ -34,6 +34,10 @@ node scripts/promote-admin.js admin@example.com
 
 Sign out and back in to see **Access**. Use it to generate more invite links.
 
+New installations start with threat analysis paused. In **Threats**, select
+**Enable analysis** to start. To use an LLM, set the provider variables in the
+app environment, redeploy and use **Test connection** before enabling analysis.
+
 ## Updates and troubleshooting
 
 - For an existing installation, pull the new image and recreate the app with

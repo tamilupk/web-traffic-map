@@ -29,7 +29,11 @@ function initDatabase() {
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');
 
+  // Older installations ran analysis automatically. Seed this once, including
+  // when the first process to open a new database is the invite CLI.
+  const existing = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_state'").get();
   createTables();
+  db.prepare("INSERT OR IGNORE INTO app_state (key, value) VALUES ('threat_enabled', ?)").run(existing ? '1' : '0');
   createIndexes();
   runMigrations();
 

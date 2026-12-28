@@ -68,7 +68,7 @@ nav a {
   font-weight: 500; border-bottom: 2px solid transparent; margin-top: 2px;
 }
 nav a:hover, nav a[aria-current] { color: var(--ink) }
-nav a[aria-current] { border-color: var(--ink) }
+nav a[aria-current] { color: var(--accent); border-color: var(--accent) }
 .header-actions { gap: 12px; margin-left: auto }
 #sync-status { font-size: 12px; display: flex; align-items: center; gap: 8px; color: #505b58 }
 #sync-status::before {
@@ -129,7 +129,7 @@ nav a[aria-current] { border-color: var(--ink) }
 .select-field select { padding-left: 38px }
 #device-chips { background: #f1f3f2; display: flex; padding: 3px; border-radius: 9px }
 .chip { flex: 1 1 auto; padding: 6px 4px; color: #616966; font-size: 12px; font-weight: 500; border-radius: 6px }
-.chip.active { background: white; box-shadow: 0 1px 4px #102c2326; color: var(--ink) }
+.chip.active { background: var(--accent); box-shadow: 0 1px 4px #102c2326; color: white }
 .toggle { font-size: 13px; cursor: pointer; margin-top: 5px }
 .toggle input {
   width: 33px; height: 19px; padding: 3px; background: #ccd3d0; border-radius: 20px;
@@ -147,12 +147,12 @@ nav a[aria-current] { border-color: var(--ink) }
 .country-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .country-count { text-align: right; font-weight: 550 }
 .track { background: #eff3f2; height: 5px; border-radius: 9px }
-.track span { display: block; background: #60af9e; height: 100%; border-radius: inherit }
+.track span { display: block; background: #779cd9; height: 100%; border-radius: inherit }
 #sidebar-toggle { display: none }
 
 /* Map */
 .main-content { flex: 1; position: relative; isolation: isolate }
-#map { position: absolute; inset: 0; background: #e3eeef; font: inherit; outline-offset: -3px }
+#map { position: absolute; inset: 0; background: #dfedf6; font: inherit; outline-offset: -3px }
 #map .leaflet-tile-pane { filter: saturate(.53) }
 #map .leaflet-control-attribution { font: 10px/1.6 Inter, sans-serif; background: #ffffffcb; color: #546360 }
 #map .leaflet-control-attribution a { color: #3e5450 }
@@ -175,11 +175,11 @@ nav a[aria-current] { border-color: var(--ink) }
   bottom: 30px; left: 20px; padding: 12px 16px; font-size: 12px; font-weight: 500;
 }
 #legend span { display: flex; gap: 6px; align-items: center; color: #505b58; font-weight: 400 }
-#legend span::before { content: ''; border-radius: 50%; width: var(--diameter); height: var(--diameter); background: #118572 }
+#legend span::before { content: ''; border-radius: 50%; width: var(--diameter); height: var(--diameter); background: var(--point) }
 .bubble-marker {
   display: grid; place-items: center; width: 100%; height: 100%; border: 1.8px solid white;
-  color: white; background: #057d68ed; border-radius: 50%; font-size: 11px; font-weight: 650;
-  letter-spacing: -.02em; box-shadow: 0 0 0 5px #07826922,0 2px 4px #15483b30;
+  color: white; background: var(--point); border-radius: 50%; font-size: 11px; font-weight: 650;
+  letter-spacing: -.02em; box-shadow: 0 0 0 5px color-mix(in srgb, var(--point) 15%, transparent),0 2px 4px #15483b30;
   transition: transform .14s, background .14s;
 }
 .bubble-marker-container:hover .bubble-marker { transform: scale(1.09); background: #075243 }
@@ -243,7 +243,7 @@ nav a[aria-current] { border-color: var(--ink) }
 .globe canvas { width: min(47vw,88vh) }
 .auth-btn, .btn, .invite-btn, .popup-show-data-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  background: #192321; color: #fff; border-radius: 8px; font-weight: 500;
+  background: #116f5c; color: #fff; border-radius: 8px; font-weight: 500;
   padding: 10px 17px; font-size: 13px; white-space: nowrap;
 }
 .auth-btn:hover, .btn:hover, .invite-btn:hover, .popup-show-data-btn:hover { color: white; background: #35433f }
@@ -321,5 +321,23 @@ nav a[aria-current] { border-color: var(--ink) }
   * { transition: none !important; animation: none !important }
 }
 @media (max-width: 600px) {
-  .bubble-marker { font-size: 9px; border-width: 1px; box-shadow: 0 0 0 2px #07826922 }
+  .bubble-marker { font-size: 9px; border-width: 1px; box-shadow: 0 0 0 2px color-mix(in srgb, var(--point) 15%, transparent) }
+}
+
+.metrics > div:first-child strong { color: #096e5c }
+.metrics > div:last-child strong { color: #5152a8 }
+#stat-unmapped { color: #a35409 }
+.btn.secondary { color: var(--ink); background: white; border: 1px solid var(--edge) }
+.btn.secondary:hover { background: var(--soft) }
+#analyzer { padding: 20px; border: 1px solid #d6e2f7; background: #f1f6ff; border-radius: 12px; margin-bottom: 24px }
+#analyzer.enabled { background: #edf9f4; border-color: #c8e7db }
+#analyzer h2 { color: #335b9a }
+#analyzer.enabled h2 { color: #116f5c }
+#analyzer-detail, .analysis-mode { color: #445359; font-size: 13px; margin-top: 8px }
+.analysis-mode { display: flex; flex-wrap: wrap; gap: 5px 12px }
+#test-llm { color: #245ba5; text-decoration: underline; text-underline-offset: 3px }
+#llm-issue { margin-top: 14px; border-left: 3px solid #d7822d; padding: 10px 14px; background: #fff6e8; color: #834015; font-size: 13px }
+#analyzer-result:not(:empty) { font-size: 13px; font-weight: 550; margin-top: 10px }
+@media (max-width: 480px) {
+  #analyzer .row { flex-wrap: wrap; gap: 15px }
 }

@@ -126,13 +126,19 @@ test('security and existing traffic workflows', async t => {
     for (const endpoint of ['/api/auth/me', '/api/stats', '/api/locations', '/api/domains', '/api/countries', '/api/status', '/api/threats', '/api/logs']) {
       assert.equal((await app.request(endpoint, { headers })).status, 200, endpoint);
     }
-    for (const endpoint of ['/api/threats/rescan', '/api/geo/process', '/api/admin/invite']) {
+    for (const endpoint of ['/api/threats/rescan', '/api/threats/enabled', '/api/threats/test-llm', '/api/geo/process', '/api/admin/invite']) {
       assert.equal((await post(endpoint, {}, headers)).status, 403, endpoint);
     }
     const adminToken = await createToken({ ...account.user, is_admin: true });
     const invited = await post('/api/admin/invite', { email: 'invited@example.com' }, { Authorization: `Bearer ${adminToken}` });
     assert.equal(invited.status, 200);
     assert.ok((await invited.json()).invite.registration_url.startsWith(process.env.WEBAUTHN_ORIGIN));
+    const adminHeaders = { Authorization: 'Bearer ' + adminToken };
+    const status = await (await app.request('/api/threats', { headers })).json();
+    assert.equal(status.analyzer.enabled, false);
+    assert.equal((await post('/api/threats/rescan', {}, adminHeaders)).status, 409);
+    assert.equal((await post('/api/threats/enabled', { enabled: 'true' }, adminHeaders)).status, 400);
+    assert.equal((await post('/api/threats/enabled', { enabled: true }, adminHeaders)).status, 200);
     for (const endpoint of ['/api/geo/process', '/api/threats/rescan']) {
       assert.equal((await post(endpoint, {}, { Authorization: `Bearer ${adminToken}` })).status, 200, endpoint);
     }
@@ -183,7 +189,7 @@ test('security and existing traffic workflows', async t => {
     t.after(() => w.close());
     const payload = '<img src=x onerror="alert(1)">';
     const incident = { ip: payload, host: payload, summary: payload, explanation: payload, details: JSON.stringify([payload]), isp: payload, country: payload, country_flag: payload, threat_level: 'critical', risk_score: 90, request_count: 4, incident_unix: 1 };
-    w.Auth = { isAuthenticated: () => true, getUser: () => ({ is_admin: true }), fetch: async () => ({ json: async () => ({ success: true, data: [incident] }) }) };
+    w.Auth = { isAuthenticated: () => true, getUser: () => ({ is_admin: true }), fetch: async () => ({ json: async () => ({ success: true, data: [incident], analyzer: { enabled: true, scanning: false }, llm: { configured: false } }) }) };
     w.setInterval = () => 0;
     run(dom, inlineScript(read('public/threats.html'), 'async function loadThreats'));
     await w.loadThreats();

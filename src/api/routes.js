@@ -26,6 +26,8 @@ const {
   handleGetStatus,
   handleProcessGeo,
   handleGetThreats,
+  handleSetAnalyzer,
+  handleTestLlm,
   handleRescanThreats
 } = require('./handlers');
 
@@ -76,6 +78,8 @@ function createApiRoutes() {
 
   // Threat analysis
   protectedApi.get('/threats', handleGetThreats);
+  protectedApi.post('/threats/enabled', adminMiddleware, handleSetAnalyzer);
+  protectedApi.post('/threats/test-llm', adminMiddleware, handleTestLlm);
   protectedApi.post('/threats/rescan', adminMiddleware, handleRescanThreats);
 
   // Filter options

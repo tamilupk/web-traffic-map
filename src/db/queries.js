@@ -402,6 +402,15 @@ function getIpsNeedingGeo(limit = 100, after = '') {
   return ips;
 }
 
+function isThreatEnabled() {
+  return getDatabase().prepare("SELECT value FROM app_state WHERE key = 'threat_enabled'").get()?.value === '1';
+}
+
+function setThreatEnabled(enabled) {
+  getDatabase().prepare("UPDATE app_state SET value = ?, updated_at = CURRENT_TIMESTAMP WHERE key = 'threat_enabled'")
+    .run(enabled ? '1' : '0');
+}
+
 /**
  * Get the last scanned timestamp for threat analysis
  * @returns {number} Unix timestamp
@@ -710,6 +719,8 @@ module.exports = {
   getGeoCache,
   setGeoCache,
   getIpsNeedingGeo,
+  isThreatEnabled,
+  setThreatEnabled,
   getLastThreatScanTime,
   setLastThreatScanTime,
   getLogsForAnalysis,

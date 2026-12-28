@@ -11,12 +11,12 @@ const {
   getLocationData,
   getDomains,
   getCountries,
-  getThreatTimeline,
-  resetThreatAnalysis
+  getThreatTimeline
 } = require('../db/queries');
 const { getWatcherStatus } = require('../ingestion/watcher');
 const { getQueueStatus, processUngelocatedIps } = require('../geo/lookup');
-const { triggerThreatScan } = require('../ingestion/threat-worker');
+const { getThreatStatus, setAnalyzerEnabled, rescanThreats } = require('../ingestion/threat-worker');
+const { getLlmStatus, testLlm } = require('../geo/llm');
 
 /**
  * Handle GET /api/threats
@@ -27,6 +27,8 @@ function handleGetThreats(c) {
     const timeline = getThreatTimeline(100);
     return c.json({
       success: true,
+      analyzer: getThreatStatus(),
+      llm: getLlmStatus(),
       data: timeline
     });
   } catch (error) {
@@ -35,24 +37,25 @@ function handleGetThreats(c) {
   }
 }
 
-/**
- * Handle POST /api/threats/rescan
- * Resets threat analysis and triggers full scan
- */
-async function handleRescanThreats(c) {
-  try {
-    resetThreatAnalysis();
-    // Trigger the worker catch-up immediately
-    triggerThreatScan();
-    
-    return c.json({
-      success: true,
-      message: 'Threat analysis reset. Worker has begun full rescan.'
-    });
-  } catch (error) {
-    console.error('Error resetting threats:', error);
-    return c.json({ success: false, error: error.message }, 500);
+async function handleSetAnalyzer(c) {
+  const body = await c.req.json().catch(() => null);
+  if (typeof body?.enabled !== 'boolean') {
+    return c.json({ success: false, error: 'Choose whether to enable analysis.' }, 400);
   }
+  setAnalyzerEnabled(body.enabled);
+  return c.json({ success: true, analyzer: getThreatStatus() });
+}
+
+async function handleTestLlm(c) {
+  const success = await testLlm();
+  return c.json({ success, llm: getLlmStatus() });
+}
+
+function handleRescanThreats(c) {
+  if (!rescanThreats()) {
+    return c.json({ success: false, error: 'Enable analysis and wait for any active scan to finish before rescanning.' }, 409);
+  }
+  return c.json({ success: true });
 }
 
 function trafficFilters(c) {
@@ -234,5 +237,7 @@ module.exports = {
   handleGetStatus,
   handleProcessGeo,
   handleGetThreats,
+  handleSetAnalyzer,
+  handleTestLlm,
   handleRescanThreats
 };
