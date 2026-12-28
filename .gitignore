@@ -7,9 +7,19 @@ data/
 *.db-wal
 *.db-shm
 
-# Logs (keep sample logs)
+# Private traffic and local exports
 *.log
-!nginx-logs/
+nginx-logs/
+*.sqlite*
+*.mmdb*
+*.bundle
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+.envrc
+*.env
 
 # Environment
 .env

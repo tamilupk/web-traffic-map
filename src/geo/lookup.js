@@ -1,194 +1,153 @@
-/**
- * IP Geolocation lookup module
- * Uses ipwhois.app API with SQLite caching
- * @module geo/lookup
- */
-
+/** Shared, rate-limited geolocation for ingestion, backfill and admin requests. */
+const fs = require('node:fs');
+const { setTimeout: delay, setImmediate: yieldToServer } = require('node:timers/promises');
+const { Reader } = require('mmdb-lib');
 const { config, isPrivateIp } = require('../config');
 const { getGeoCache, setGeoCache, getIpsNeedingGeo } = require('../db/queries');
 
-/**
- * Queue for rate-limited geo lookups
- */
-let lookupQueue = [];
-let isProcessing = false;
+let cityDb;
+let retryAfter = 0;
+let nextRequest = 0;
 
-/**
- * Fetch geo data from ipwhois.app API
- * @param {string} ip - IP address to lookup
- * @returns {Promise<Object|null>} Geo data or null on error
- */
+function hasCoordinates(data) {
+  return Number.isFinite(data?.latitude) && Math.abs(data.latitude) <= 90 &&
+    Number.isFinite(data.longitude) && Math.abs(data.longitude) <= 180;
+}
+
+function lookupLocal(ip) {
+  if (!config.geoCityDb) return null;
+  if (cityDb === undefined) {
+    try {
+      cityDb = new Reader(fs.readFileSync(config.geoCityDb));
+    } catch (error) {
+      console.error('Cannot load local city database:', error.message);
+      cityDb = null;
+    }
+  }
+  const record = cityDb?.get(ip);
+  if (!hasCoordinates(record?.location)) return null;
+  return {
+    country: record.country?.names?.en,
+    country_code: record.country?.iso_code,
+    region: record.subdivisions?.[0]?.names?.en,
+    city: record.city?.names?.en,
+    latitude: record.location.latitude,
+    longitude: record.location.longitude
+  };
+}
+
+function coordinate(value) {
+  return typeof value === 'string' && value.trim() ? Number(value) : value;
+}
+
 async function fetchGeoData(ip) {
+  if (config.geoLocalOnly || Date.now() < retryAfter) return null;
+  if (Date.now() < nextRequest) await delay(nextRequest - Date.now());
+  nextRequest = Date.now() + config.geoRateLimit;
   try {
-    const response = await fetch(`${config.geoApiUrl}/${ip}`);
-    if (!response.ok) {
-      console.error(`Geo API error for ${ip}: ${response.status}`);
+    const response = await fetch(`${config.geoApiUrl}/${ip}`, { signal: AbortSignal.timeout(5000) });
+    if (response.status === 429) {
+      const retry = response.headers.get('retry-after');
+      const wait = Number(retry) * 1000 || Date.parse(retry) - Date.now();
+      retryAfter = Date.now() + (wait > 0 ? wait : 3600000);
+      console.warn('Geo API rate limited. Using local lookups during cooldown.');
       return null;
     }
-
+    if (response.status >= 500) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) return null;
     const data = await response.json();
-
-    if (!data.success && data.success !== undefined) {
-      console.error(`Geo API failed for ${ip}: ${data.message}`);
-      return null;
-    }
-
-    return {
-      country: data.country || null,
-      country_code: data.country_code || null,
-      region: data.region || null,
-      city: data.city || null,
-      latitude: data.latitude || null,
-      longitude: data.longitude || null,
-      isp: data.isp || null,
-      timezone: data.timezone || null,
-      country_flag: data.country_flag ? data.country_flag.emoji : null
+    if (data.success === false) return null;
+    const geo = {
+      country: data.country,
+      country_code: data.country_code,
+      region: data.region,
+      city: data.city,
+      latitude: coordinate(data.latitude),
+      longitude: coordinate(data.longitude),
+      isp: data.isp,
+      timezone: typeof data.timezone === 'string' ? data.timezone : data.timezone?.id,
+      country_flag: data.country_flag?.emoji
     };
+    return hasCoordinates(geo) ? geo : null;
   } catch (error) {
-    console.error(`Geo lookup error for ${ip}:`, error.message);
+    retryAfter = Date.now() + 60000;
+    console.warn('Geo API unavailable. Using local lookups for one minute:', error.message);
     return null;
   }
 }
 
-/**
- * Get geo data for an IP address (cached or fresh)
- * @param {string} ip - IP address
- * @returns {Promise<Object|null>} Geo data
- */
-async function getGeoData(ip) {
-  // Skip private IPs
-  if (isPrivateIp(ip)) {
-    return {
-      country: 'Private',
-      country_code: 'XX',
-      region: 'Local',
-      city: 'Local',
-      latitude: 0,
-      longitude: 0,
-      isp: 'Private Network',
-      timezone: null,
-      country_flag: null
-    };
-  }
+// Keep each IP in the map until its lookup completes, including in-flight requests.
+const pending = new Map();
+let isProcessing = false;
 
-  // Check cache first
-  const cached = getGeoCache(ip);
-  if (cached) {
-    return cached;
-  }
-
-  // Fetch from API
-  const geoData = await fetchGeoData(ip);
-  if (geoData) {
-    setGeoCache(ip, geoData);
-  }
-
-  return geoData;
-}
-
-/**
- * Process pending geo lookups with rate limiting
- */
-async function processGeoQueue() {
-  if (isProcessing || lookupQueue.length === 0) {
-    return;
-  }
-
+async function drainQueue() {
+  if (isProcessing) return;
   isProcessing = true;
-
-  while (lookupQueue.length > 0) {
-    const ip = lookupQueue.shift();
-
-    // Skip if already cached
-    const cached = getGeoCache(ip);
-    if (cached) {
-      continue;
+  try {
+    for (const [ip, job] of pending) {
+      let result = null;
+      try {
+        const cached = getGeoCache(ip);
+        if (hasCoordinates(cached) && cached.country_code !== 'XX') {
+          result = cached;
+        } else {
+          const data = await fetchGeoData(ip) || lookupLocal(ip);
+          if (data) {
+            if (!data.isp && cached?.isp) data.isp = cached.isp;
+            setGeoCache(ip, data);
+            result = data;
+          }
+        }
+      } catch (error) {
+        console.error('Geo lookup failed:', error.message);
+      } finally {
+        pending.delete(ip);
+        job.resolve(result);
+      }
+      // Local lookups and cache hits can finish synchronously in large bursts.
+      if (pending.size) await yieldToServer();
     }
-
-    // Skip private IPs
-    if (isPrivateIp(ip)) {
-      continue;
-    }
-
-    await getGeoData(ip);
-
-    // Rate limit delay
-    await new Promise(resolve => setTimeout(resolve, config.geoRateLimit));
+  } finally {
+    isProcessing = false;
   }
-
-  isProcessing = false;
 }
 
-/**
- * Queue an IP for geo lookup
- * @param {string} ip - IP address
- */
 function queueGeoLookup(ip) {
-  if (!lookupQueue.includes(ip) && !isPrivateIp(ip)) {
-    lookupQueue.push(ip);
-    processGeoQueue();
+  if (isPrivateIp(ip)) return Promise.resolve(null);
+  if (!pending.has(ip)) {
+    const job = Promise.withResolvers();
+    pending.set(ip, job);
+    drainQueue();
+    return job.promise;
   }
+  return pending.get(ip).promise;
 }
 
-/**
- * Queue multiple IPs for geo lookup
- * @param {Array<string>} ips - Array of IP addresses
- */
 function queueGeoLookups(ips) {
-  for (const ip of ips) {
-    if (!lookupQueue.includes(ip) && !isPrivateIp(ip)) {
-      lookupQueue.push(ip);
-    }
-  }
-  processGeoQueue();
+  return Promise.all(ips.map(queueGeoLookup));
 }
 
-/**
- * Process all IPs in the database that need geo data
- * @param {number} batchSize - Number of IPs to process
- * @returns {Promise<number>} Number of IPs processed
- */
-async function processUngelocatedIps(batchSize = 100) {
-  const ips = getIpsNeedingGeo(batchSize);
-  if (ips.length === 0) {
-    return 0;
-  }
-
-  console.log(`Processing geo data for ${ips.length} IPs...`);
-
+async function processUngelocatedIps(batchSize = 100, all = false) {
+  let after = '';
   let processed = 0;
-  for (const ip of ips) {
-    if (isPrivateIp(ip)) {
-      continue;
-    }
-
-    const geoData = await fetchGeoData(ip);
-    if (geoData) {
-      setGeoCache(ip, geoData);
-      processed++;
-    }
-
-    // Rate limit
-    await new Promise(resolve => setTimeout(resolve, config.geoRateLimit));
-  }
-
-  console.log(`Processed geo data for ${processed} IPs`);
+  do {
+    const ips = getIpsNeedingGeo(batchSize, after);
+    if (!ips.length) break;
+    const results = await queueGeoLookups(ips);
+    processed += results.filter(Boolean).length;
+    // Advance past failed addresses as well. Retry them on the next pass.
+    after = ips.at(-1);
+    if (ips.length < batchSize) break;
+  } while (all);
   return processed;
 }
 
-/**
- * Get queue status
- * @returns {Object} Queue status
- */
 function getQueueStatus() {
-  return {
-    pending: lookupQueue.length,
-    isProcessing
-  };
+  return { pending: pending.size, isProcessing };
 }
 
 module.exports = {
-  getGeoData,
+  getGeoData: queueGeoLookup,
   queueGeoLookup,
   queueGeoLookups,
   processUngelocatedIps,

@@ -1,0 +1,22 @@
+# TrueNAS SCALE custom app. Replace the HTTPS origin and both host paths.
+services:
+  web-traffic-map:
+    image: tamilupk/web-traffic-map:latest
+    restart: unless-stopped
+    ports:
+      - "30045:30045"
+    environment:
+      WEBAUTHN_ORIGIN: https://traffic.example.com
+      GEO_LOCAL_ONLY: "true"
+    volumes:
+      - type: bind
+        source: /mnt/tank/apps/traffic-map
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/tank/apps/nginx-proxy-manager/logs
+        target: /logs
+        read_only: true
+        bind:
+          create_host_path: false

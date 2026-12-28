@@ -3,12 +3,12 @@
 See README.md and TRUENAS-SETUP.md for setup, environment variables and privacy.
 
 - CommonJS Node backend with Hono, SQLite via better-sqlite3, and passkey auth.
-- Vanilla JavaScript frontend with Leaflet and CARTO Voyager tiles.
+- Vanilla JavaScript frontend with Leaflet, Natural Earth, and OpenStreetMap or CARTO tiles.
 - Source directories: src/api, src/auth, src/db, src/geo, src/ingestion, src/parser.
 - Static frontend: public/; CLI invitation and promotion tools: scripts/.
 - Log files are proxy-host-*_access.log in LOG_DIR; ingestion tracks byte offsets.
 - Authenticated users can read traffic data; administrative actions require admin.
-- Run `npm test` and `npm audit --omit=dev` for security-sensitive changes.
+- Run `npm test` and `npm audit` for security-sensitive changes.
 - Preserve existing map/filter/modal/live-notification behavior and UI styling.
 - Never commit real logs, databases, .env files, invite URLs or API credentials.
 

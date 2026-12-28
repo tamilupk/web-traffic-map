@@ -18,6 +18,7 @@ const {
   consumeChallenge,
 } = require('../db/queries');
 
+const { config } = require('../config');
 const { createToken } = require('../auth/jwt');
 const {
   generateRegistrationOptions,
@@ -236,8 +237,7 @@ async function handleAdminInvite(c) {
 
     createInviteToken(email, token, expiresAt);
 
-    const origin = process.env.WEBAUTHN_ORIGIN || `http://localhost:${process.env.PORT || 3000}`;
-    const registrationUrl = `${origin}/register?token=${token}`;
+    const registrationUrl = `${config.webauthnOrigin}/register?token=${token}`;
 
     return c.json({
       success: true,

@@ -61,12 +61,10 @@ function main() {
 
   createInviteToken(email, token, expiresAt);
 
-  const port = process.env.PORT || 3000;
-  const origin = process.env.WEBAUTHN_ORIGIN || `http://localhost:${port}`;
+  const { webauthnOrigin: origin } = require('../src/config').config;
 
   console.log('\nInvite token created successfully!\n');
   console.log(`  Email:   ${email}`);
-  console.log(`  Token:   ${token}`);
   console.log(`  Expires: ${expiresAt}\n`);
   console.log('Registration URL:');
   console.log(`  ${origin}/register?token=${token}`);

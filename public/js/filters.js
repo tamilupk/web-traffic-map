@@ -3,8 +3,6 @@
  * Handles filter UI interactions and state management
  */
 
-
-
 /**
  * Initialize filter event listeners
  * All filters are dynamic - they apply immediately on change
@@ -22,30 +20,24 @@ function initFilters() {
       // Remove active from all chips
       document.querySelectorAll('#device-chips .chip').forEach(c => {
         c.classList.remove('active');
+        c.setAttribute('aria-pressed', 'false');
       });
       // Add active to clicked chip
       chip.classList.add('active');
+      chip.setAttribute('aria-pressed', 'true');
       AppState.filters.device_type = chip.dataset.value;
       applyFilters();
     });
   });
 
-  // Date range filters - apply immediately
-  document.getElementById('filter-start-date').addEventListener('change', (e) => {
-    AppState.filters.start_date = e.target.value;
-    if (validateDateRange()) {
-      applyFilters();
-    }
-  });
-
-  document.getElementById('filter-end-date').addEventListener('change', (e) => {
-    AppState.filters.end_date = e.target.value;
-    if (validateDateRange()) {
-      applyFilters();
-    }
-  });
-
-
+  function applyCustomDates() {
+    if (!validateDateRange()) return;
+    AppState.filters.start_date = document.getElementById('filter-start-date').value;
+    AppState.filters.end_date = document.getElementById('filter-end-date').value;
+    applyFilters();
+  }
+  document.getElementById('filter-start-date').addEventListener('change', applyCustomDates);
+  document.getElementById('filter-end-date').addEventListener('change', applyCustomDates);
 
   // Country filter - apply immediately
   document.getElementById('filter-country').addEventListener('change', (e) => {
@@ -64,55 +56,30 @@ function initFilters() {
     resetFilters();
   });
 
-  // Quick date range buttons (could add later)
-  setupQuickDateFilters();
-}
-
-/**
- * Setup quick date filter shortcuts
- */
-function setupQuickDateFilters() {
-  // This could be expanded to add "Today", "Last 7 days", etc. buttons
-  // For now, we'll just set today as default
-}
-
-/**
- * Get filter values from UI
- * @returns {Object} Current filter values
- */
-function getFilterValues() {
-  return {
-    host: document.getElementById('filter-domain').value,
-    device_type: document.querySelector('#device-chips .chip.active')?.dataset.value || '',
-    start_date: document.getElementById('filter-start-date').value,
-    end_date: document.getElementById('filter-end-date').value,
-    country: document.getElementById('filter-country').value,
-    home_only: document.getElementById('filter-home-only').checked
-  };
-}
-
-/**
- * Set filter values in UI
- * @param {Object} filters - Filter values to set
- */
-function setFilterValues(filters) {
-  document.getElementById('filter-domain').value = filters.host || '';
-
-  // Set device type chip
-  document.querySelectorAll('#device-chips .chip').forEach(chip => {
-    chip.classList.toggle('active', chip.dataset.value === (filters.device_type || ''));
+  document.getElementById('period').addEventListener('change', e => {
+    setPeriod(e.target.value);
+    applyFilters();
   });
-
-  document.getElementById('filter-start-date').value = filters.start_date || '';
-  document.getElementById('filter-end-date').value = filters.end_date || '';
-  document.getElementById('filter-country').value = filters.country || '';
-  document.getElementById('filter-home-only').checked = filters.home_only || false;
 }
 
-/**
- * Validate date range
- * @returns {boolean} True if valid
- */
+// datetime-local uses local wall time. Convert only when sending API requests.
+function setPeriod(period) {
+  document.getElementById('period').value = period;
+  document.getElementById('dates').hidden = period !== 'custom';
+  if (period === 'custom') return;
+
+  const end = new Date();
+  if (period === 'yesterday') end.setDate(end.getDate() - 1);
+  const start = new Date(end);
+  start.setDate(start.getDate() - (period === 'month' ? 29 : period === 'week' ? 6 : 0));
+  const date = value => [value.getFullYear(), String(value.getMonth() + 1).padStart(2, '0'),
+    String(value.getDate()).padStart(2, '0')].join('-');
+  AppState.filters.start_date = date(start) + 'T00:00';
+  AppState.filters.end_date = date(end) + 'T23:59';
+  document.getElementById('filter-start-date').value = AppState.filters.start_date;
+  document.getElementById('filter-end-date').value = AppState.filters.end_date;
+}
+
 function validateDateRange() {
   const startDate = document.getElementById('filter-start-date').value;
   const endDate = document.getElementById('filter-end-date').value;
@@ -125,57 +92,4 @@ function validateDateRange() {
   }
 
   return true;
-}
-
-/**
- * Build query string from filters
- * @param {Object} filters - Filter object
- * @returns {string} Query string
- */
-function buildQueryString(filters) {
-  const params = new URLSearchParams();
-
-  Object.entries(filters).forEach(([key, value]) => {
-    if (value !== '' && value !== null && value !== undefined && value !== false) {
-      params.append(key, value);
-    }
-  });
-
-  return params.toString();
-}
-
-/**
- * Parse query string to filters
- * @param {string} queryString - URL query string
- * @returns {Object} Filter object
- */
-function parseQueryString(queryString) {
-  const params = new URLSearchParams(queryString);
-  return {
-    host: params.get('host') || '',
-    device_type: params.get('device_type') || '',
-    start_date: params.get('start_date') || '',
-    end_date: params.get('end_date') || '',
-    ip: params.get('ip') || '',
-    country: params.get('country') || '',
-    home_only: params.get('home_only') === 'true'
-  };
-}
-
-/**
- * Save filters to URL
- */
-function saveFiltersToUrl() {
-  const queryString = buildQueryString(AppState.filters);
-  const newUrl = queryString ? `?${queryString}` : window.location.pathname;
-  window.history.replaceState({}, '', newUrl);
-}
-
-/**
- * Load filters from URL
- */
-function loadFiltersFromUrl() {
-  const filters = parseQueryString(window.location.search);
-  AppState.filters = { ...AppState.filters, ...filters };
-  setFilterValues(AppState.filters);
 }

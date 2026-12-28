@@ -4,6 +4,13 @@
  */
 
 const { getDatabase } = require('./schema');
+const { isPrivateIp } = require('../config');
+
+// Used by live polling to notice completed lookups even without a new home-page hit.
+let trafficRevision = Date.now();
+
+const mapped = `(g.latitude BETWEEN -90 AND 90 AND g.longitude BETWEEN -180 AND 180
+  AND g.country_code IS NOT 'XX')`;
 
 /**
  * Insert a log entry into the database
@@ -23,7 +30,9 @@ function insertLog(entry) {
       @gzip_ratio, @backend, @user_agent, @referer, @device_type
     )
   `);
-  return stmt.run(entry);
+  const result = stmt.run(entry);
+  trafficRevision++;
+  return result;
 }
 
 /**
@@ -52,25 +61,12 @@ function insertLogs(entries) {
     return entries.length;
   });
 
-  return insertMany(entries);
+  const count = insertMany(entries);
+  if (count) trafficRevision++;
+  return count;
 }
 
-/**
- * Query logs with filters
- * @param {Object} filters - Query filters
- * @param {string} [filters.host] - Filter by host/domain
- * @param {string} [filters.device_type] - Filter by device type
- * @param {string} [filters.start_date] - Start date (ISO string)
- * @param {string} [filters.end_date] - End date (ISO string)
- * @param {string} [filters.ip] - Filter by IP address
- * @param {string} [filters.country] - Filter by country code
- * @param {boolean} [filters.home_only] - Only show "/" requests
- * @param {number} [filters.limit] - Max results (default 1000)
- * @param {number} [filters.offset] - Offset for pagination
- * @returns {Array<Object>} Matching log entries with geo data
- */
-function queryLogs(filters = {}) {
-  const db = getDatabase();
+function trafficFilters(filters) {
   const conditions = [];
   const params = {};
 
@@ -96,7 +92,13 @@ function queryLogs(filters = {}) {
     params.end_unix = Math.floor(new Date(endDate).getTime() / 1000);
   }
 
-  if (filters.ip) {
+  if (filters.mapped === true) conditions.push(mapped);
+  if (filters.mapped === false) conditions.push(`NOT COALESCE(${mapped}, 0)`);
+
+  if (filters.exact_ip) {
+    conditions.push('l.client_ip = @exact_ip');
+    params.exact_ip = filters.exact_ip;
+  } else if (filters.ip) {
     conditions.push('l.client_ip LIKE @ip');
     params.ip = `%${filters.ip}%`;
   }
@@ -121,6 +123,26 @@ function queryLogs(filters = {}) {
   }
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  return { whereClause, params };
+}
+
+/**
+ * Query logs with filters
+ * @param {Object} filters - Query filters
+ * @param {string} [filters.host] - Filter by host/domain
+ * @param {string} [filters.device_type] - Filter by device type
+ * @param {string} [filters.start_date] - Start date (ISO string)
+ * @param {string} [filters.end_date] - End date (ISO string)
+ * @param {string} [filters.ip] - Filter by IP address
+ * @param {string} [filters.country] - Filter by country code
+ * @param {boolean} [filters.home_only] - Only show "/" requests
+ * @param {number} [filters.limit] - Max results (default 1000)
+ * @param {number} [filters.offset] - Offset for pagination
+ * @returns {Array<Object>} Matching log entries with geo data
+ */
+function queryLogs(filters = {}) {
+  const db = getDatabase();
+  const { whereClause, params } = trafficFilters(filters);
   const limit = filters.limit || 1000;
   const offset = filters.offset || 0;
 
@@ -155,59 +177,19 @@ function queryLogs(filters = {}) {
  */
 function getStats(filters = {}) {
   const db = getDatabase();
-  const conditions = [];
-  const params = {};
-
-  if (filters.host) {
-    conditions.push('l.host = @host');
-    params.host = filters.host;
-  }
-
-  if (filters.device_type) {
-    conditions.push('l.device_type = @device_type');
-    params.device_type = filters.device_type;
-  }
-
-  if (filters.start_date) {
-    conditions.push('l.timestamp_unix >= @start_unix');
-    const startDate = filters.start_date.includes('T') ? filters.start_date : filters.start_date + 'T00:00:00';
-    params.start_unix = Math.floor(new Date(startDate).getTime() / 1000);
-  }
-
-  if (filters.end_date) {
-    conditions.push('l.timestamp_unix <= @end_unix');
-    const endDate = filters.end_date.includes('T') ? filters.end_date : filters.end_date + 'T23:59:59';
-    params.end_unix = Math.floor(new Date(endDate).getTime() / 1000);
-  }
-
-  if (filters.ip) {
-    conditions.push('l.client_ip LIKE @ip');
-    params.ip = `%${filters.ip}%`;
-  }
-
-  if (filters.country) {
-    conditions.push('l.client_ip IN (SELECT ip FROM geo_cache WHERE country_code = @country)');
-    params.country = filters.country;
-  }
-
-  if (filters.home_only) {
-    conditions.push("(l.path = '/' OR l.path LIKE '/?%')");
-  }
-
-  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-
-  // Total requests
-  const totalSql = `SELECT COUNT(*) as total FROM logs l ${whereClause}`;
-  const { total } = db.prepare(totalSql).get(params);
-
-  // Unique IPs
-  const uniqueIpsSql = `SELECT COUNT(DISTINCT client_ip) as unique_ips FROM logs l ${whereClause}`;
-  const { unique_ips } = db.prepare(uniqueIpsSql).get(params);
+  const { whereClause, params } = trafficFilters(filters);
+  const from = `FROM logs l LEFT JOIN geo_cache g ON l.client_ip = g.ip ${whereClause}`;
+  const totals = db.prepare(`
+    SELECT COUNT(*) AS total, COUNT(DISTINCT l.client_ip) AS unique_ips,
+      COUNT(*) FILTER (WHERE ${mapped}) AS mapped_requests,
+      COUNT(DISTINCT l.client_ip) FILTER (WHERE ${mapped}) AS mapped_ips
+    ${from}
+  `).get(params);
 
   // By device type
   const deviceSql = `
     SELECT device_type, COUNT(*) as count
-    FROM logs l ${whereClause}
+    ${from}
     GROUP BY device_type
   `;
   const byDevice = db.prepare(deviceSql).all(params);
@@ -215,7 +197,7 @@ function getStats(filters = {}) {
   // By host
   const hostSql = `
     SELECT host, COUNT(*) as count
-    FROM logs l ${whereClause}
+    ${from}
     GROUP BY host
     ORDER BY count DESC
   `;
@@ -224,18 +206,27 @@ function getStats(filters = {}) {
   // By country
   const countrySql = `
     SELECT g.country, g.country_code, g.country_flag, COUNT(*) as count
-    FROM logs l
-    LEFT JOIN geo_cache g ON l.client_ip = g.ip
-    ${whereClause}
+    ${from}
     GROUP BY g.country_code
     ORDER BY count DESC
     LIMIT 20
   `;
   const byCountry = db.prepare(countrySql).all(params);
 
+  // Equal time intervals across the selected range, including empty intervals.
+  const activity = Array(24).fill(0);
+  if (params.end_unix >= params.start_unix) {
+    const buckets = db.prepare(`
+      SELECT CAST((l.timestamp_unix - @start_unix) * 24 /
+        (@end_unix - @start_unix + 1) AS INTEGER) AS bucket, COUNT(*) AS hits
+      ${from} GROUP BY bucket
+    `).all(params);
+    for (const { bucket, hits } of buckets) activity[bucket] = hits;
+  }
+
   return {
-    total,
-    unique_ips,
+    ...totals,
+    activity,
     byDevice,
     byHost,
     byCountry
@@ -250,51 +241,9 @@ function getStats(filters = {}) {
  */
 function getLocationData(filters = {}, level = 'country') {
   const db = getDatabase();
-  const conditions = [];
-  const params = {};
-
-  if (filters.host) {
-    conditions.push('l.host = @host');
-    params.host = filters.host;
-  }
-
-  if (filters.device_type) {
-    conditions.push('l.device_type = @device_type');
-    params.device_type = filters.device_type;
-  }
-
-  if (filters.start_date) {
-    conditions.push('l.timestamp_unix >= @start_unix');
-    const startDate = filters.start_date.includes('T') ? filters.start_date : filters.start_date + 'T00:00:00';
-    params.start_unix = Math.floor(new Date(startDate).getTime() / 1000);
-  }
-
-  if (filters.end_date) {
-    conditions.push('l.timestamp_unix <= @end_unix');
-    const endDate = filters.end_date.includes('T') ? filters.end_date : filters.end_date + 'T23:59:59';
-    params.end_unix = Math.floor(new Date(endDate).getTime() / 1000);
-  }
-
-  if (filters.country) {
-    conditions.push('g.country_code = @country');
-    params.country = filters.country;
-  }
-
-  if (filters.region) {
-    conditions.push('g.region = @region');
-    params.region = filters.region;
-  }
-
-  if (filters.city) {
-    conditions.push('g.city = @city');
-    params.city = filters.city;
-  }
-
-  if (filters.home_only) {
-    conditions.push("(l.path = '/' OR l.path LIKE '/?%')");
-  }
-
-  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  // Exclude incomplete rows before aggregation so a bad cache entry cannot
+  // hide an entire country or skew a marker's coordinates and request count.
+  const { whereClause, params } = trafficFilters({ ...filters, mapped: true });
 
   let groupBy, selectFields;
   switch (level) {
@@ -324,7 +273,6 @@ function getLocationData(filters = {}, level = 'country') {
     LEFT JOIN geo_cache g ON l.client_ip = g.ip
     ${whereClause}
     GROUP BY ${groupBy}
-    HAVING g.latitude IS NOT NULL
     ORDER BY request_count DESC
   `;
 
@@ -423,12 +371,13 @@ function setGeoCache(ip, geoData) {
     country_code: geoData.country_code || null,
     region: geoData.region || null,
     city: geoData.city || null,
-    latitude: geoData.latitude || null,
-    longitude: geoData.longitude || null,
+    latitude: geoData.latitude ?? null,
+    longitude: geoData.longitude ?? null,
     isp: geoData.isp || null,
     timezone: geoData.timezone || null,
     country_flag: geoData.country_flag || null
   });
+  trafficRevision++;
 }
 
 /**
@@ -436,15 +385,21 @@ function setGeoCache(ip, geoData) {
  * @param {number} limit - Max IPs to return
  * @returns {Array<string>} List of IPs without geo data
  */
-function getIpsNeedingGeo(limit = 100) {
-  const db = getDatabase();
-  return db.prepare(`
+function getIpsNeedingGeo(limit = 100, after = '') {
+  const rows = getDatabase().prepare(`
     SELECT DISTINCT l.client_ip
     FROM logs l
     LEFT JOIN geo_cache g ON l.client_ip = g.ip
-    WHERE g.ip IS NULL
-    LIMIT ?
-  `).all(limit).map(row => row.client_ip);
+    WHERE l.client_ip > ? AND NOT COALESCE(${mapped}, 0)
+    ORDER BY l.client_ip
+  `).iterate(after);
+
+  const ips = [];
+  for (const { client_ip } of rows) {
+    if (!isPrivateIp(client_ip)) ips.push(client_ip);
+    if (ips.length >= limit) break;
+  }
+  return ips;
 }
 
 /**
@@ -742,6 +697,7 @@ function getOrCreateJwtSecret() {
 }
 
 module.exports = {
+  getTrafficRevision: () => trafficRevision,
   insertLog,
   insertLogs,
   queryLogs,

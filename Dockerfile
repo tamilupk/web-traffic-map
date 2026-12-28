@@ -1,6 +1,12 @@
 # Web Traffic Map - Docker Image
 # Multi-stage build for smaller final image
 
+# DB-IP City Lite (CC BY 4.0). Verify the uncompressed monthly snapshot.
+FROM node:24-alpine AS geodata
+RUN wget -q -O /city.gz https://download.db-ip.com/free/dbip-city-lite-2026-12.mmdb.gz \
+  && gzip -dc /city.gz > /city.mmdb \
+  && echo "dc396b232a99182db699de768ac8348556b8c6a4c7c5b2bd50620c521560a9dd  /city.mmdb" | sha256sum -c -
+
 # Build stage
 FROM node:24-alpine AS builder
 
@@ -23,6 +29,8 @@ RUN apk add --no-cache curl
 
 # Copy node_modules from builder
 COPY --from=builder /app/node_modules ./node_modules
+COPY --from=geodata /city.mmdb ./city.mmdb
+ENV GEO_CITY_DB=/app/city.mmdb
 
 # Copy application files
 COPY package*.json ./

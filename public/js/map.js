@@ -15,53 +15,71 @@ const ZOOM_LEVELS = {
   ip: { min: 12, max: 20 }
 };
 
-// Bubble size range
-const BUBBLE_SIZE = {
-  min: 20,
-  max: 80
-};
+const BUBBLE_SIZE = { min: 23, max: 64 };
 
-// Color gradient based on traffic intensity
-const BUBBLE_COLORS = [
-  { threshold: 0, color: '#60A5FA' },      // Blue - low
-  { threshold: 50, color: '#34D399' },     // Green
-  { threshold: 100, color: '#FBBF24' },    // Yellow
-  { threshold: 500, color: '#F97316' },    // Orange
-  { threshold: 1000, color: '#EF4444' }    // Red - high
-];
-
-/**
- * Initialize the Leaflet map
- */
+// Small scales use the bundled Natural Earth outlines. Only load street tiles
+// on closer views, keeping the full overview independent of a tile service.
 function initMap(cartoBasemapApiKey = '') {
-  // Create map centered on world view
   map = L.map('map', {
-    center: [20, 0],
-    zoom: 3,
-    minZoom: 2,
-    maxZoom: 18,
-    zoomControl: true,
-    scrollWheelZoom: true
+    center: [22, 8], zoom: 2, minZoom: 0, maxZoom: 18,
+    zoomControl: false, zoomSnap: 0.125, preferCanvas: true,
+    maxBounds: [[-85, -195], [85, 195]], maxBoundsViscosity: 0.9
   });
-
-  // Add CartoDB Voyager tiles (clean, modern style)
-  const tileUrl = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
-  const keyParam = cartoBasemapApiKey ? `?key=${encodeURIComponent(cartoBasemapApiKey)}` : '';
-  L.tileLayer(tileUrl + keyParam, {
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-    subdomains: 'abcd',
-    maxZoom: 20
-  }).addTo(map);
+  map.attributionControl.setPrefix(false);
+  map.attributionControl.addAttribution('<a href="https://db-ip.com/">IP Geolocation by DB-IP</a>');
+  L.control.zoom({ position: 'bottomright' }).addTo(map);
+  const carto = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
+  const tiles = L.tileLayer(cartoBasemapApiKey
+    ? carto + '?key=' + encodeURIComponent(cartoBasemapApiKey)
+    : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' +
+      (cartoBasemapApiKey ? ' &copy; <a href="https://carto.com/attributions">CARTO</a>' : ''),
+    noWrap: true, maxZoom: 18, subdomains: 'abcd'
+  });
+  const overview = L.layerGroup();
+  function setBaseLayer() {
+    const close = getAggregationLevel(map.getZoom()) !== 'country';
+    map.removeLayer(close ? overview : tiles);
+    map.addLayer(close ? tiles : overview);
+  }
+  setBaseLayer();
+  map.on('zoomend', setBaseLayer);
+  resetMapView();
+  loadWorld(overview).catch(error => {
+    console.error('Cannot load the world map:', error);
+    map.off('zoomend', setBaseLayer);
+    tiles.addTo(map);
+  });
 
   // Create markers layer group
   markersLayer = L.layerGroup().addTo(map);
 
   // Handle zoom changes
   map.on('zoomend', handleZoomChange);
-  map.on('moveend', debounce(handleMoveEnd, 300));
 
   // Initial zoom level display
   updateZoomIndicator(map.getZoom());
+}
+
+async function loadWorld(layer) {
+  const polygons = await worldPolygons();
+  L.geoJSON({ type: 'MultiPolygon', coordinates: polygons }, {
+    interactive: false,
+    attribution: '<a href="https://www.naturalearthdata.com/">Natural Earth</a>',
+    style: { weight: 0.85, color: '#c4cecb', fillColor: '#fbfbf8', fillOpacity: 1 }
+  }).addTo(layer);
+  const captions = [
+    ['North America', 60, -95], ['South America', -7, -62], ['Europe', 52, 29],
+    ['Africa', 9, 20], ['Asia', 51, 92], ['Oceania', -24, 134],
+    ['Atlantic Ocean', 16, -37], ['Indian Ocean', -21, 77]
+  ];
+  for (const [name, lat, lng] of captions) {
+    L.marker([lat, lng], {
+      interactive: false, keyboard: false, pane: 'overlayPane',
+      icon: L.divIcon({ className: name.endsWith('Ocean') ? 'sea' : 'continent',
+        html: name, iconSize: [120, 16] })
+    }).addTo(layer);
+  }
 }
 
 /**
@@ -70,14 +88,8 @@ function initMap(cartoBasemapApiKey = '') {
 function handleZoomChange() {
   const zoom = map.getZoom();
   updateZoomIndicator(zoom);
-}
-
-/**
- * Handle map move end (pan or zoom)
- */
-function handleMoveEnd() {
-  // Reload locations with appropriate aggregation level
-  loadLocations();
+  // All points are already loaded. Panning an open popup shouldn't close it.
+  if (getAggregationLevel(zoom) !== AppState.level) loadLocations();
 }
 
 /**
@@ -119,48 +131,22 @@ function calculateBubbleSize(count, maxCount) {
 
   // Use sqrt scale for better visualization
   const scale = Math.sqrt(count) / Math.sqrt(maxCount);
-  return BUBBLE_SIZE.min + scale * (BUBBLE_SIZE.max - BUBBLE_SIZE.min);
+  const diameter = BUBBLE_SIZE.min + scale * (BUBBLE_SIZE.max - BUBBLE_SIZE.min);
+  return window.innerWidth <= 600 ? 13 + 23 * scale : diameter;
 }
 
-/**
- * Get bubble color based on request count
- * @param {number} count - Request count
- * @returns {string} Hex color
- */
-function getBubbleColor(count) {
-  let color = BUBBLE_COLORS[0].color;
-
-  for (const level of BUBBLE_COLORS) {
-    if (count >= level.threshold) {
-      color = level.color;
-    }
-  }
-
-  return color;
-}
-
-/**
- * Create a bubble marker
- * @param {Object} location - Location data
- * @param {number} size - Bubble size
- * @param {string} color - Bubble color
- * @returns {L.Marker} Leaflet marker
- */
-function createBubbleMarker(location, size, color) {
-  // Create custom div icon
+function createBubbleMarker(location, size) {
   const icon = L.divIcon({
     className: 'bubble-marker-container',
-    html: `<div class="bubble-marker" style="
-      width: ${size}px;
-      height: ${size}px;
-      background: ${color};
-      opacity: 0.85;
-    ">${size > 30 ? formatCompactNumber(location.request_count) : ''}</div>`,
+    html: `<div class="bubble-marker">${size >= 22 ? formatCompactNumber(location.request_count) : ''}</div>`,
     iconSize: [size, size],
     iconAnchor: [size / 2, size / 2]
   });
-
-  const marker = L.marker([location.latitude, location.longitude], { icon });
+  const place = location.addresses ? location.city : location.client_ip || location.city ||
+    location.region || location.country;
+  const marker = L.marker([location.latitude, location.longitude], {
+    icon, riseOnHover: true, title: (place || 'Location') + ' · ' + formatNumber(location.request_count) + ' requests'
+  });
 
   // Add popup with details
   const popupContent = createPopupContent(location);
@@ -169,6 +155,8 @@ function createBubbleMarker(location, size, color) {
     className: 'custom-popup'
   });
 
+  marker.on('popupopen', () => { AppState.popupOpen = true; });
+  marker.on('popupclose', () => { AppState.popupOpen = false; });
   return marker;
 }
 
@@ -181,7 +169,16 @@ function createPopupContent(location) {
   let title = '';
   let details = '';
 
-  if (location.city) {
+  if (location.addresses) {
+    title = location.city || location.region || location.country || 'Shared location';
+  } else if (location.client_ip) {
+    title = location.client_ip;
+    const place = [location.city, location.region, location.country].filter(Boolean).join(', ');
+    details = `<div class="popup-stat">
+      <span class="popup-stat-label">Location</span>
+      <span class="popup-stat-value">${escapeHtml(place)}</span>
+    </div>`;
+  } else if (location.city) {
     title = `${location.country_flag || ''} ${location.city}`;
     details = `<div class="popup-stat">
       <span class="popup-stat-label">Region</span>
@@ -199,12 +196,6 @@ function createPopupContent(location) {
     </div>`;
   } else if (location.country) {
     title = `${location.country_flag || ''} ${location.country}`;
-  } else if (location.client_ip) {
-    title = location.client_ip;
-    details = `<div class="popup-stat">
-      <span class="popup-stat-label">Location</span>
-      <span class="popup-stat-value">${escapeHtml(location.city || '')} ${escapeHtml(location.region || '')} ${escapeHtml(location.country || '')}</span>
-    </div>`;
   }
 
   // Add "Show Data" button
@@ -220,9 +211,22 @@ function createPopupContent(location) {
       <span class="popup-stat-value">${formatNumber(location.unique_ips)}</span>
     </div>
     ${details}
-    <button class="popup-show-data-btn">Show Data</button>
+    <button class="popup-show-data-btn">View requests</button>
   </div>`;
-  content.querySelector('.popup-show-data-btn').addEventListener('click', () => showLocationData(location));
+  const button = content.querySelector('.popup-show-data-btn');
+  if (location.addresses) {
+    const list = document.createElement('div');
+    list.className = 'popup-addresses';
+    for (const address of location.addresses) {
+      const item = document.createElement('button');
+      item.textContent = `${address.client_ip} (${formatNumber(address.request_count)})`;
+      item.addEventListener('click', () => showLocationData(address));
+      list.appendChild(item);
+    }
+    button.replaceWith(list);
+  } else {
+    button.addEventListener('click', () => showLocationData(location));
+  }
   return content;
 }
 
@@ -243,7 +247,7 @@ const DEVICE_ICONS = {
  * @returns {string} SVG icon HTML
  */
 function getDeviceIcon(deviceType) {
-  return DEVICE_ICONS[deviceType] || DEVICE_ICONS.unknown;
+  return Object.hasOwn(DEVICE_ICONS, deviceType) ? DEVICE_ICONS[deviceType] : DEVICE_ICONS.unknown;
 }
 
 /**
@@ -287,21 +291,18 @@ async function showLocationData(location) {
   map.closePopup();
 
   // Build filter params based on location
-  const params = { ...AppState.filters };
-
+  const params = { ...AppState.filters, mapped: !location.unmapped };
   if (location.client_ip) {
-    params.ip = location.client_ip;
-  } else if (location.city) {
-    params.city = location.city;
-  } else if (location.region) {
-    params.region = location.region;
-  } else if (location.country_code) {
-    params.country = location.country_code;
+    params.exact_ip = location.client_ip;
+  } else {
+    if (location.country_code) params.country = location.country_code;
+    if (location.region) params.region = location.region;
+    if (location.city) params.city = location.city;
   }
 
-  // Set modal title
-  const title = location.city || location.region || location.country || location.client_ip || 'Unknown Location';
-  document.getElementById('modal-title').textContent = `${location.country_flag || ''} ${title} - Request Details`;
+  const title = location.unmapped ? 'Without a location' :
+    location.client_ip || location.city || location.region || location.country || 'Unknown Location';
+  document.getElementById('modal-title').textContent = `${location.country_flag || ''} ${title} · Requests`;
 
   // Show modal with loading state
   const modal = document.getElementById('data-modal');
@@ -423,36 +424,67 @@ function truncateText(text, maxLength) {
 }
 
 
-/**
- * Update map markers with new location data
- * @param {Array<Object>} locations - Location data array
- */
-function updateMapMarkers(locations) {
-  // Clear existing markers
-  markersLayer.clearLayers();
+// Many IPs resolve to the same city center. Give them one bubble with a
+// selectable list of addresses instead of stacking inaccessible markers.
+function groupMarkers(locations) {
+  const points = new Map();
+  const markers = [];
+  for (const location of locations) {
+    const { latitude, longitude, client_ip } = location;
+    if (!Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
+        !Number.isFinite(longitude) || Math.abs(longitude) > 180) continue;
+    const key = `${latitude},${longitude}`;
+    if (!client_ip) {
+      markers.push(location);
+    } else if (!points.has(key)) {
+      const point = { ...location };
+      points.set(key, point);
+      markers.push(point);
+    } else {
+      const point = points.get(key);
+      point.addresses ??= [{ ...point }];
+      point.addresses.push(location);
+      point.request_count += location.request_count;
+      point.unique_ips += location.unique_ips;
+    }
+  }
+  return markers;
+}
 
-  if (!locations || locations.length === 0) {
-    return;
+let firstView = true;
+function updateMapMarkers(locations, fit = false) {
+  markersLayer.clearLayers();
+  const markers = groupMarkers(locations);
+  const maxCount = markers.reduce((max, point) => Math.max(max, point.request_count), 0);
+  for (const point of markers) {
+    const size = calculateBubbleSize(point.request_count, maxCount);
+    markersLayer.addLayer(createBubbleMarker(point, size));
   }
 
-  // Find max count for scaling
-  const maxCount = Math.max(...locations.map(l => l.request_count));
+  const message = document.getElementById('map-message');
+  message.hidden = markers.length > 0;
+  message.textContent = 'No mapped requests for these filters';
+  const legend = document.getElementById('legend');
+  legend.hidden = !maxCount;
+  legend.textContent = 'Requests';
+  if (maxCount) {
+    for (const count of new Set([1, Math.ceil(maxCount / 4), maxCount])) {
+      const item = document.createElement('span');
+      item.style.setProperty('--diameter', calculateBubbleSize(count, maxCount) / 3 + 'px');
+      item.textContent = formatCompactNumber(count);
+      legend.appendChild(item);
+    }
+  }
 
-  // Create markers
-  locations.forEach(location => {
-    if (!location.latitude || !location.longitude) return;
-
-    const size = calculateBubbleSize(location.request_count, maxCount);
-    const color = getBubbleColor(location.request_count);
-    const marker = createBubbleMarker(location, size, color);
-
-    markersLayer.addLayer(marker);
-  });
-
-  // Fit map to markers if we have data
-  if (markersLayer.getLayers().length > 0) {
-    // Don't auto-fit on every update, only on initial load or filter change
-    // map.fitBounds(markersLayer.getBounds(), { padding: [50, 50] });
+  // Live refreshes preserve the viewport. A changed filter may select points
+  // on the other side of the world, or have no coordinates yet.
+  if (fit && !markers.length) firstView = true;
+  if ((firstView || fit) && markers.length) {
+    const maxZoom = firstView ? ZOOM_LEVELS.country.max : Math.max(map.getZoom(), 4);
+    firstView = false;
+    map.fitBounds(markers.map(p => [p.latitude, p.longitude]), {
+      padding: [window.innerWidth <= 600 ? 24 : 80, 65], maxZoom, animate: false
+    });
   }
 }
 
@@ -471,23 +503,9 @@ function formatCompactNumber(num) {
   return num.toString();
 }
 
-/**
- * Fly to a specific location
- * @param {number} lat - Latitude
- * @param {number} lng - Longitude
- * @param {number} zoom - Zoom level
- */
-function flyToLocation(lat, lng, zoom = 8) {
-  map.flyTo([lat, lng], zoom, {
-    duration: 1.5
-  });
-}
-
-/**
- * Reset map view to world
- */
 function resetMapView() {
-  map.flyTo([20, 0], 3, {
-    duration: 1
+  const points = AppState.locations.map(point => [point.latitude, point.longitude]);
+  map.fitBounds(points.length ? points : [[-50, -160], [73, 175]], {
+    padding: [42, 60], maxZoom: ZOOM_LEVELS.country.max, animate: false
   });
 }

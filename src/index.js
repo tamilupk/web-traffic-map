@@ -8,7 +8,6 @@ const { Hono } = require('hono');
 const { serve } = require('@hono/node-server');
 const { serveStatic } = require('@hono/node-server/serve-static');
 const { cors } = require('hono/cors');
-const { logger } = require('hono/logger');
 const path = require('path');
 
 const { config } = require('./config');
@@ -27,7 +26,11 @@ function createApp() {
   const app = new Hono();
 
   // Middleware
-  app.use('*', logger());
+  // Invite tokens and log filters can appear in query strings. Keep them out of logs.
+  app.use('*', async (c, next) => {
+    c.header('Referrer-Policy', 'strict-origin');
+    await next();
+  });
   app.use('*', cors());
 
   // API routes
@@ -43,6 +46,20 @@ function createApp() {
   // Page routes
   app.get('/admin', serveStatic({ path: './public/admin.html' }));
   app.get('/threat-analysis', serveStatic({ path: './public/threats.html' }));
+
+  // Expose only the browser files used by the UI, never the dependency tree.
+  const assets = {
+    'inter.woff2': '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2',
+    'inter-license.txt': '@fontsource-variable/inter/LICENSE',
+    'leaflet.js': 'leaflet/dist/leaflet.js',
+    'leaflet.css': 'leaflet/dist/leaflet.css',
+    'passkeys.js': '@simplewebauthn/browser/dist/bundle/index.umd.min.js',
+    'topojson.js': 'topojson-client/dist/topojson-client.min.js',
+    'world.json': 'world-atlas/countries-50m.json'
+  };
+  for (const [url, file] of Object.entries(assets)) {
+    app.get('/assets/' + url, serveStatic({ path: './node_modules/' + file }));
+  }
 
   // Serve static files from public directory
   app.use('/*', serveStatic({ root: './public' }));
@@ -71,36 +88,25 @@ async function main() {
 
   // Start file watcher
   console.log('\nStarting log file watcher...');
-  startWatcher(async (count, filePath) => {
+  // The log processor already queues newly ingested addresses.
+  startWatcher((count, filePath) => {
     console.log(`[Watcher] Ingested ${count} entries from ${path.basename(filePath)}`);
-    // Process geo data immediately for new IPs
-    const geoProcessed = await processUngelocatedIps(count + 10);
-    if (geoProcessed > 0) {
-      console.log(`[Geo] Processed ${geoProcessed} new IPs`);
-    }
   });
   console.log(`Watching: ${config.logDir}/${config.logPattern}`);
 
-  // Process any ungelocated IPs in the background
-  setTimeout(async () => {
+  // Resume incomplete lookups after restarts. Wait for a pass to finish before
+  // scheduling the next one so large backlogs cannot start overlapping scans.
+  async function backfillGeo() {
     try {
-      console.log('\nProcessing ungelocated IPs...');
-      const processed = await processUngelocatedIps(100);
-      if (processed > 0) {
-        console.log(`Geo data fetched for ${processed} IPs`);
-      }
+      const processed = await processUngelocatedIps(100, true);
+      if (processed) console.log(`[Geo] Processed ${processed} IPs`);
     } catch (error) {
       console.error('Error processing ungelocated IPs:', error);
+    } finally {
+      setTimeout(backfillGeo, 300000);
     }
-  }, 2000);
-
-  // Backup: periodically process any missed ungelocated IPs every 5 minutes
-  setInterval(async () => {
-    const processed = await processUngelocatedIps(50);
-    if (processed > 0) {
-      console.log(`[Geo] Backup processed ${processed} IPs`);
-    }
-  }, 300000);
+  }
+  setTimeout(backfillGeo, 2000);
 
   // Clean up expired WebAuthn challenges every 10 minutes
   setInterval(() => {

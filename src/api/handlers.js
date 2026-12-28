@@ -5,6 +5,7 @@
  */
 
 const {
+  getTrafficRevision,
   queryLogs,
   getStats,
   getLocationData,
@@ -54,14 +55,8 @@ async function handleRescanThreats(c) {
   }
 }
 
-/**
- * Handle GET /api/logs
- * Returns filtered log entries with geo data
- * @param {Context} c - Hono context
- * @returns {Response} JSON response
- */
-function handleGetLogs(c) {
-  const filters = {
+function trafficFilters(c) {
+  return {
     host: c.req.query('host'),
     device_type: c.req.query('device_type'),
     start_date: c.req.query('start_date'),
@@ -70,22 +65,31 @@ function handleGetLogs(c) {
     country: c.req.query('country'),
     region: c.req.query('region'),
     city: c.req.query('city'),
-    home_only: c.req.query('home_only') === 'true',
+    home_only: c.req.query('home_only') === 'true'
+  };
+}
+
+/**
+ * Handle GET /api/logs
+ * Returns filtered log entries with geo data
+ * @param {Context} c - Hono context
+ * @returns {Response} JSON response
+ */
+function handleGetLogs(c) {
+  const mapped = c.req.query('mapped');
+  const filters = {
+    ...trafficFilters(c),
+    exact_ip: c.req.query('exact_ip'),
+    mapped: mapped === 'true' ? true : mapped === 'false' ? false : undefined,
     limit: parseInt(c.req.query('limit'), 10) || 1000,
     offset: parseInt(c.req.query('offset'), 10) || 0
   };
-
-  // Remove undefined/null filters
-  Object.keys(filters).forEach(key => {
-    if (filters[key] === undefined || filters[key] === null || filters[key] === '') {
-      delete filters[key];
-    }
-  });
 
   try {
     const logs = queryLogs(filters);
     return c.json({
       success: true,
+      revision: getTrafficRevision(),
       count: logs.length,
       data: logs
     });
@@ -102,22 +106,7 @@ function handleGetLogs(c) {
  * @returns {Response} JSON response
  */
 function handleGetStats(c) {
-  const filters = {
-    host: c.req.query('host'),
-    device_type: c.req.query('device_type'),
-    start_date: c.req.query('start_date'),
-    end_date: c.req.query('end_date'),
-    ip: c.req.query('ip'),
-    country: c.req.query('country'),
-    home_only: c.req.query('home_only') === 'true'
-  };
-
-  // Remove undefined/null filters
-  Object.keys(filters).forEach(key => {
-    if (filters[key] === undefined || filters[key] === null || filters[key] === '' || filters[key] === false) {
-      delete filters[key];
-    }
-  });
+  const filters = trafficFilters(c);
 
   try {
     const stats = getStats(filters);
@@ -139,23 +128,7 @@ function handleGetStats(c) {
  */
 function handleGetLocations(c) {
   const level = c.req.query('level') || 'country';
-  const filters = {
-    host: c.req.query('host'),
-    device_type: c.req.query('device_type'),
-    start_date: c.req.query('start_date'),
-    end_date: c.req.query('end_date'),
-    country: c.req.query('country'),
-    region: c.req.query('region'),
-    city: c.req.query('city'),
-    home_only: c.req.query('home_only') === 'true'
-  };
-
-  // Remove undefined/null filters
-  Object.keys(filters).forEach(key => {
-    if (filters[key] === undefined || filters[key] === null || filters[key] === '') {
-      delete filters[key];
-    }
-  });
+  const filters = trafficFilters(c);
 
   try {
     const locations = getLocationData(filters, level);

@@ -5,6 +5,10 @@
  */
 
 const path = require('path');
+const { BlockList, isIP } = require('node:net');
+
+const port = parseInt(process.env.PORT, 10) || 3000;
+const origin = new URL(process.env.WEBAUTHN_ORIGIN || `http://localhost:${port}`);
 
 /**
  * Application configuration object
@@ -12,7 +16,7 @@ const path = require('path');
  */
 const config = {
   /** Server port */
-  port: parseInt(process.env.PORT, 10) || 3000,
+  port,
 
   /** Browser-visible CARTO basemap key; restrict it to the website in CARTO */
   cartoBasemapApiKey: process.env.CARTO_BASEMAP_API_KEY || '',
@@ -28,43 +32,42 @@ const config = {
 
   /** Geolocation API endpoint */
   geoApiUrl: 'https://ipwhois.app/json',
+  geoCityDb: process.env.GEO_CITY_DB,
+  geoLocalOnly: process.env.GEO_LOCAL_ONLY === 'true',
 
   /** Rate limit delay between geo API calls (ms) */
   geoRateLimit: 100,
 
   /** WebAuthn Relying Party ID (domain, no port, no protocol) */
-  rpId: process.env.RP_ID || 'localhost',
+  rpId: process.env.RP_ID || origin.hostname,
 
   /** WebAuthn Relying Party Name */
   rpName: process.env.RP_NAME || 'Web Traffic Map',
 
   /** WebAuthn expected origin (full origin with protocol and port) */
-  webauthnOrigin: process.env.WEBAUTHN_ORIGIN || `http://localhost:${parseInt(process.env.PORT, 10) || 3000}`,
+  webauthnOrigin: origin.origin,
 
   /** JWT secret (if not set, auto-generated and stored in DB) */
   jwtSecret: process.env.JWT_SECRET || null,
 
   /** JWT expiration time */
-  jwtExpiry: process.env.JWT_EXPIRY || '7d',
-
-  /** Private IP ranges to skip geolocation */
-  privateIpRanges: [
-    /^10\./,
-    /^172\.(1[6-9]|2[0-9]|3[0-1])\./,
-    /^192\.168\./,
-    /^127\./,
-    /^::1$/,
-    /^localhost$/
-  ]
+  jwtExpiry: process.env.JWT_EXPIRY || '7d'
 };
 
-/**
- * Check if an IP address is private/local
- * @param {string} ip - IP address to check
- * @returns {boolean} True if IP is private
- */
+// BlockList also checks IPv4-mapped IPv6 addresses against the IPv4 ranges.
+const local = new BlockList();
+for (const subnet of [
+  '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
+  '172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/3',
+  '::/128', '::1/128', 'fc00::/7', 'fe80::/10', 'ff00::/8'
+]) {
+  const [address, prefix] = subnet.split('/');
+  local.addSubnet(address, Number(prefix), isIP(address) === 6 ? 'ipv6' : 'ipv4');
+}
+
 function isPrivateIp(ip) {
-  return config.privateIpRanges.some(range => range.test(ip));
+  const version = isIP(ip);
+  return !version || ip.includes('%') || local.check(ip, version === 6 ? 'ipv6' : 'ipv4');
 }
 
 module.exports = { config, isPrivateIp };

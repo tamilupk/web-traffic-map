@@ -16,6 +16,8 @@ const AppState = {
   },
   stats: null,
   locations: [],
+  level: 'country',
+  popupOpen: false,
   domains: [],
   countries: [],
   lastLogId: null
@@ -30,21 +32,7 @@ async function initApp() {
 
   console.log('Initializing Web Traffic Map...');
 
-  // Set default date range (today in local timezone)
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  
-  // Format for datetime-local: YYYY-MM-DDTHH:mm
-  const startOfDay = `${year}-${month}-${day}T00:00`;
-  const endOfDay = `${year}-${month}-${day}T23:59`;
-  
-  document.getElementById('filter-start-date').value = startOfDay;
-  document.getElementById('filter-end-date').value = endOfDay;
-  
-  AppState.filters.start_date = startOfDay;
-  AppState.filters.end_date = endOfDay;
+  setPeriod('today');
 
   // Initialize map
   let cartoBasemapApiKey = '';
@@ -56,9 +44,6 @@ async function initApp() {
   } catch (error) {
     console.error('Error loading map configuration:', error);
   }
-  if (!cartoBasemapApiKey) {
-    console.warn('CARTO_BASEMAP_API_KEY is not configured; basemap tiles may show a watermark.');
-  }
   initMap(cartoBasemapApiKey);
 
   // Initialize filters
@@ -66,6 +51,9 @@ async function initApp() {
 
   // Initialize modal
   initModal();
+  document.getElementById('stat-unmapped').addEventListener('click', () => {
+    showLocationData({ unmapped: true });
+  });
 
   // Initialize mobile sidebar
   initMobileSidebar();
@@ -75,8 +63,7 @@ async function initApp() {
     applyFilters();
   });
 
-  // Show admin panel if user is admin
-  initAdminPanel();
+  document.getElementById('fit-map').addEventListener('click', resetMapView);
 
   // Start live polling for new hits
   startLivePolling();
@@ -138,6 +125,7 @@ function initMobileSidebar() {
   function setSidebarState(isOpen) {
     sidebar.classList.toggle('active', isOpen);
     app.classList.toggle('sidebar-open', isOpen);
+    toggleBtn.setAttribute('aria-expanded', String(isOpen));
   }
 
   toggleBtn.addEventListener('click', () => {
@@ -175,6 +163,11 @@ async function fetchAPI(endpoint, params = {}) {
   // Add non-empty params to URL
   Object.entries(params).forEach(([key, value]) => {
     if (value !== '' && value !== null && value !== undefined) {
+      if (key === 'start_date' || key === 'end_date') {
+        const local = new Date(value);
+        if (key === 'end_date') local.setSeconds(59);
+        value = local.toISOString();
+      }
       url.searchParams.append(key, value);
     }
   });
@@ -220,10 +213,12 @@ async function loadCountries() {
 /**
  * Load statistics
  */
+let statsRequest = 0;
 async function loadStats() {
+  const request = ++statsRequest;
   try {
     const result = await fetchAPI('stats', AppState.filters);
-    if (result.success) {
+    if (result.success && request === statsRequest) {
       AppState.stats = result.data;
       updateStatsDisplay(result.data);
       updateTopCountries(result.data.byCountry);
@@ -236,7 +231,9 @@ async function loadStats() {
 /**
  * Load location data for map
  */
-async function loadLocations() {
+let locationsRequest = 0;
+async function loadLocations(fit = false) {
+  const request = ++locationsRequest;
   const zoom = map ? map.getZoom() : 3;
   const level = getAggregationLevel(zoom);
 
@@ -246,11 +243,17 @@ async function loadLocations() {
       level
     });
 
-    if (result.success) {
+    if (result.success && request === locationsRequest && level === getAggregationLevel(map.getZoom())) {
+      AppState.level = level;
       AppState.locations = result.data;
-      updateMapMarkers(result.data);
+      updateMapMarkers(result.data, fit);
     }
   } catch (error) {
+    if (request === locationsRequest) {
+      const message = document.getElementById('map-message');
+      message.hidden = false;
+      message.textContent = 'Could not load locations. Refresh to try again.';
+    }
     console.error('Error loading locations:', error);
   }
 }
@@ -261,7 +264,7 @@ async function loadLocations() {
  */
 function populateDomainFilter(domains) {
   const select = document.getElementById('filter-domain');
-  select.innerHTML = '<option value="">All Domains</option>';
+  select.innerHTML = '<option value="">All domains</option>';
 
   domains.forEach(domain => {
     const option = document.createElement('option');
@@ -277,7 +280,7 @@ function populateDomainFilter(domains) {
  */
 function populateCountryFilter(countries) {
   const select = document.getElementById('filter-country');
-  select.innerHTML = '<option value="">All Countries</option>';
+  select.innerHTML = '<option value="">All countries</option>';
 
   countries.forEach(country => {
     const option = document.createElement('option');
@@ -285,6 +288,7 @@ function populateCountryFilter(countries) {
     option.textContent = `${country.country_flag || ''} ${country.country}`;
     select.appendChild(option);
   });
+  select.value = AppState.filters.country;
 }
 
 /**
@@ -294,87 +298,92 @@ function populateCountryFilter(countries) {
 function updateStatsDisplay(stats) {
   document.getElementById('stat-total').textContent = formatNumber(stats.total);
   document.getElementById('stat-unique').textContent = formatNumber(stats.unique_ips);
+  const missing = stats.total - stats.mapped_requests;
+  const mapped = document.getElementById('stat-mapped');
+  mapped.textContent = formatNumber(stats.mapped_requests) + ' mapped';
+  mapped.title = formatNumber(stats.mapped_ips) + ' IPs with coordinates';
+  const button = document.getElementById('stat-unmapped');
+  button.hidden = !missing;
+  button.textContent = formatNumber(missing) + ' unmapped';
+  button.title = 'View requests without a location';
+  renderActivity(stats.activity);
 }
 
-/**
- * Update top countries list
- * @param {Array<Object>} countries - Country statistics
- */
-function updateTopCountries(countries) {
-  const list = document.getElementById('country-list');
-  list.innerHTML = '';
-
-  if (!countries || countries.length === 0) {
-    list.innerHTML = '<li class="country-item">No data available</li>';
-    return;
-  }
-
-  countries.slice(0, 10).forEach(country => {
-    if (!country.country) return;
-
-    const li = document.createElement('li');
-    li.className = 'country-item';
-    li.innerHTML = `
-      <span class="country-flag">${escapeHtml(country.country_flag || '')}</span>
-      <span class="country-name">${escapeHtml(country.country)}</span>
-      <span class="country-count">${formatNumber(country.count)}</span>
-    `;
-    list.appendChild(li);
+function renderActivity(values) {
+  const start = new Date(AppState.filters.start_date).getTime();
+  const end = new Date(AppState.filters.end_date).getTime() + 60000;
+  const chart = document.getElementById('activity');
+  chart.hidden = !values || !Number.isFinite(end - start) || start >= end;
+  if (chart.hidden) return;
+  const step = (end - start) / values.length;
+  const labels = document.getElementById('ticks');
+  const bars = document.getElementById('bars');
+  labels.replaceChildren();
+  bars.replaceChildren();
+  const max = Math.max(1, ...values);
+  const longRange = step > 3600000 * 2;
+  const time = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+  const date = { month: 'short', day: 'numeric' };
+  values.forEach((count, index) => {
+    const at = new Date(start + index * step);
+    const bar = document.createElement('span');
+    bar.style.height = (count / max * 100) + '%';
+    bar.title = at.toLocaleString('en-US', { ...date, ...time }) + ' – ' +
+      new Date(at.getTime() + step).toLocaleString('en-US', { ...date, ...time }) +
+      ' · ' + formatNumber(count) + ' requests';
+    bars.appendChild(bar);
+    if (index % 6 === 0) {
+      const tick = document.createElement('span');
+      tick.textContent = at.toLocaleString('en-US', longRange ? date : time);
+      labels.appendChild(tick);
+    }
   });
 }
 
-/**
- * Apply current filters and reload data
- */
+function updateTopCountries(countries) {
+  const list = document.getElementById('country-list');
+  const known = countries.filter(item => item.country && item.country_code).slice(0, 10);
+  list.replaceChildren();
+  if (!known.length) list.innerHTML = '<li class="muted">No countries in this period</li>';
+  for (const country of known) {
+    const li = document.createElement('li');
+    const button = document.createElement('button');
+    const code = country.country_code;
+    const flag = /^[A-Z]{2}$/.test(code)
+      ? String.fromCodePoint(...[...code].map(c => c.charCodeAt(0) + 127397)) : '';
+    button.innerHTML = `<span aria-hidden="true">${flag}</span>
+      <span class="country-name">${escapeHtml(country.country)}</span>
+      <span class="track"><span style="width:${100 * country.count / known[0].count}%"></span></span>
+      <span class="country-count">${formatNumber(country.count)}</span>`;
+    button.addEventListener('click', () => {
+      const select = document.getElementById('filter-country');
+      select.value = code;
+      select.dispatchEvent(new Event('change'));
+      if (document.getElementById('sidebar').classList.contains('active')) {
+        document.getElementById('sidebar-toggle').click();
+      }
+    });
+    li.appendChild(button);
+    list.appendChild(li);
+  }
+}
+
 async function applyFilters() {
   showLoading(true);
-
-  try {
-    await Promise.all([
-      loadStats(),
-      loadLocations()
-    ]);
-  } catch (error) {
-    console.error('Error applying filters:', error);
-  }
-
+  await Promise.all([loadStats(), loadLocations(true)]);
   showLoading(false);
 }
 
-/**
- * Reset all filters to defaults
- */
 function resetFilters() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  
-  const startOfDay = `${year}-${month}-${day}T00:00`;
-  const endOfDay = `${year}-${month}-${day}T23:59`;
-
-  AppState.filters = {
-    host: '',
-    device_type: '',
-    start_date: startOfDay,
-    end_date: endOfDay,
-    ip: '',
-    country: '',
-    home_only: false
-  };
-
-  // Reset form elements
+  setPeriod('today');
+  Object.assign(AppState.filters, { host: '', device_type: '', ip: '', country: '', home_only: false });
   document.getElementById('filter-domain').value = '';
-  document.getElementById('filter-start-date').value = startOfDay;
-  document.getElementById('filter-end-date').value = endOfDay;
   document.getElementById('filter-country').value = '';
   document.getElementById('filter-home-only').checked = false;
-
-  // Reset device chips
   document.querySelectorAll('#device-chips .chip').forEach(chip => {
     chip.classList.toggle('active', chip.dataset.value === '');
+    chip.setAttribute('aria-pressed', String(chip.dataset.value === ''));
   });
-
   applyFilters();
 }
 
@@ -394,7 +403,7 @@ function showSnackbar(hit) {
 
   snackbar.innerHTML = `
     <div class="snackbar-header">
-      <span class="snackbar-title">New Visitor</span>
+      <span class="snackbar-title">New visitor</span>
     </div>
     <div class="snackbar-content">
       <div class="snackbar-item full-width">
@@ -446,19 +455,6 @@ function showSnackbar(hit) {
 }
 
 /**
- * Get simple device icon/text
- */
-function getDeviceIcon(type) {
-  switch (type) {
-    case 'mobile': return '📱';
-    case 'desktop': return '💻';
-    case 'tablet': return '📟';
-    case 'bot': return '🤖';
-    default: return '❓';
-  }
-}
-
-/**
  * Show/hide loading overlay
  * @param {boolean} show - Whether to show loading
  */
@@ -481,13 +477,18 @@ function formatNumber(num) {
  * Start polling for new hits to show snackbars
  */
 async function startLivePolling() {
+  let revision;
+  let day = new Date().toDateString();
   // Initial fetch to get the current latest ID
   try {
     const result = await fetchAPI('logs', { limit: 1, home_only: true });
+    syncStatus(true);
+    revision = result.revision;
     if (result.success && result.data.length > 0) {
       AppState.lastLogId = result.data[0].id;
     }
   } catch (error) {
+    syncStatus(false);
     console.error('Error initializing live polling:', error);
   }
 
@@ -496,6 +497,19 @@ async function startLivePolling() {
     try {
       // Fetch the latest hits
       const result = await fetchAPI('logs', { limit: 5, home_only: true });
+      syncStatus(true);
+      const period = document.getElementById('period').value;
+      const now = new Date().toDateString();
+      if (now !== day && period !== 'custom') {
+        setPeriod(period);
+        revision = null;
+      }
+      day = now;
+      // A lookup may finish long after the hit, including on non-home pages.
+      if (result.success && result.revision !== revision && !AppState.popupOpen) {
+        revision = result.revision;
+        await Promise.all([loadStats(), loadLocations(), loadCountries()]);
+      }
       if (result.success && result.data.length > 0) {
         const newHits = [];
         
@@ -525,39 +539,18 @@ async function startLivePolling() {
         }
       }
     } catch (error) {
+      syncStatus(false);
       console.error('Error polling for new hits:', error);
     }
   }, 10000);
 }
 
-/**
- * Debounce function
- * @param {Function} func - Function to debounce
- * @param {number} wait - Wait time in ms
- * @returns {Function} Debounced function
- */
-function debounce(func, wait) {
-  let timeout;
-  return function executedFunction(...args) {
-    const later = () => {
-      clearTimeout(timeout);
-      func(...args);
-    };
-    clearTimeout(timeout);
-    timeout = setTimeout(later, wait);
-  };
+function syncStatus(ok) {
+  const status = document.getElementById('sync-status');
+  if (!status) return;
+  status.classList.toggle('offline', !ok);
+  status.textContent = ok ? 'Live' : 'Reconnecting';
+  status.title = ok ? 'Last checked ' + new Date().toLocaleTimeString() : 'Retrying in 10 seconds';
 }
 
-/**
- * Show admin link if current user is admin
- */
-function initAdminPanel() {
-  const user = Auth.getUser();
-  if (!user || !user.is_admin) return;
-
-  const link = document.getElementById('admin-link');
-  if (link) link.style.display = '';
-}
-
-// Initialize when DOM is ready
 document.addEventListener('DOMContentLoaded', initApp);

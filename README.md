@@ -1,71 +1,66 @@
 # Web Traffic Map
 
-A self-hosted dashboard for nginx proxy access logs, with a Leaflet visitor map,
-filters, live traffic notifications, and heuristic or optional AI threat analysis.
-Login uses invite-based passkeys; traffic APIs require authentication.
+A self-hosted visitor map for Nginx Proxy Manager access logs. Filter requests by
+domain, date, country or device. Zoom from country totals to individual IPs,
+inspect unmapped requests and review suspicious traffic. Sign in with a passkey.
 
-## Docker / TrueNAS Scale
+![Dashboard with simulated traffic](docs/dashboard.png)
 
-Use `tamilupk/web-traffic-map:latest` (Linux amd64), expose port **30045**, mount
-your nginx logs read-only at `/logs`, and persist `/data` for the SQLite database,
-users, passkeys, and generated JWT secret. Set `RP_ID` to your hostname and
-`WEBAUTHN_ORIGIN` to its full HTTPS origin. Set `CARTO_BASEMAP_API_KEY` to a
-CARTO key restricted to your website. It is intentionally visible in the browser.
+## Start with Docker Compose
 
-For Docker Compose:
+Use a Linux **amd64** Docker host. No API keys are required.
+For **TrueNAS SCALE**, use the [custom app guide](TRUENAS-SETUP.md) and [YAML template](truenas.yaml).
 
-```bash
+```sh
+git clone https://github.com/tamilupk/web-traffic-map.git
+cd web-traffic-map
 cp .env.example .env
-# Set the hostname, origin and map key in .env; provide nginx-logs/.
+```
+
+Set `NGINX_LOG_PATH` in `.env` to your proxy's log directory. The app reads
+`proxy-host-*_access.log` files [in this format](CLAUDE.md#expected-nginx-proxy-log-format).
+For remote access, set `WEBAUTHN_ORIGIN=https://traffic.example.com` to your
+actual HTTPS origin **before** creating a passkey. Local testing uses
+`http://localhost:30045`. Replace the example email below with yours.
+
+```sh
 docker compose up -d
-docker exec web-traffic-map node scripts/invite.js admin@example.com
-# Open the printed invite URL and register a passkey, then:
-docker exec web-traffic-map node scripts/promote-admin.js admin@example.com
+docker compose exec web-traffic-map node scripts/invite.js admin@example.com
 ```
 
-Sign out and sign in again after promotion. Admins can invite users, trigger a
-full threat rescan, and run manual geolocation processing. Everyone signed in can
-view the map and threat timeline; automatic workers continue independently.
-See [TrueNAS setup](TRUENAS-SETUP.md) for details.
+Open the printed link within 24 hours and register a passkey. Keep the link
+private. Grant admin access using the same email address.
 
-## Local development
-
-Use Node **22.12 or newer** (Docker uses Node 24).
-
-```bash
-npm ci
-# Export settings from .env in your shell, or use Node's built-in env loader:
-node --env-file=.env src/index.js
+```sh
+docker compose exec web-traffic-map node scripts/promote-admin.js admin@example.com
 ```
 
-Set `PORT=30045` to match the example origin, or use origin `http://localhost:3000`
-with the default local port. `npm start` reads exported environment variables; it
-does not automatically load .env. Place logs named `proxy-host-*_access.log` in
-`nginx-logs/`, or override `LOG_DIR`. This parser expects the custom nginx proxy
-log format documented in [CLAUDE.md](CLAUDE.md).
+Sign out from the account menu and sign back in. Use **Access** to invite others.
+If the map is empty, check the date range, log mount and unmapped count.
 
-## Configuration and privacy
+## Configuration and updates
 
-[.env.example](.env.example) documents map, auth, storage and optional AI settings.
-Geolocation sends public visitor IPs to ipwhois.app. CARTO receives tile requests
-from visitors' browsers. If `OPEN_AI_API_KEY` and `OPEN_AI_API_MODEL` are set,
-request metadata is sent to your configured AI provider. Common token/password
-query values are redacted first; this is not exhaustive. Without those settings,
-threat detection uses local heuristics. Never publish real logs, databases,
-.env files, invite links or private API keys. Preserve map attribution.
+- [All settings](.env.example) are optional except the log path for your installation.
+  Back up `TRAFFIC_DATA_PATH` (default `./data`). It holds the database, passkeys,
+  signing secret and log offsets. Keep it separate from the read-only log mount.
+- By default ipwhois.app receives public visitor IPs. Set `GEO_LOCAL_ONLY=true` for
+  local lookups without ISP data. The [Docker image](https://hub.docker.com/r/tamilupk/web-traffic-map)
+  includes the unmodified December 2026 [DB-IP City Lite](https://db-ip.com/db/download/ip-to-city-lite)
+  database ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). IP locations are approximate.
+- The overview uses bundled [Natural Earth](https://www.naturalearthdata.com/) data.
+  Closer views request [OpenStreetMap tiles](https://operations.osmfoundation.org/policies/tiles/)
+  or CARTO tiles if you set a browser-visible, domain-restricted `CARTO_BASEMAP_API_KEY`.
+- Threat checks run locally unless you set both `OPEN_AI_API_KEY` and `OPEN_AI_API_MODEL`.
+  That sends request metadata, including IPs and paths, to the configured provider.
+  Keep real logs, databases, invitation links and `.env` private.
 
-## Validation
+Update with `docker compose pull && docker compose up -d`. Check `/health` after startup.
 
-```bash
-npm test
-npm audit --omit=dev
-docker build --pull --platform linux/amd64 -t web-traffic-map:test .
-```
+## Development
 
-Tests cover authentication boundaries, passkey ceremonies, escaping, redaction,
-challenge expiration and rate limits. Production proxy rate limits supplement
-the app's shared per-peer authentication budget.
+Use Node 24. Run `npm ci`, `npm test` and `npm audit`. Start with
+`node --env-file=.env src/index.js`. Native Node uses `LOG_DIR`, `DB_PATH` and
+`PORT` (default 3000). Set `GEO_CITY_DB` to an uncompressed city MMDB for offline
+lookups and the fallback integration test.
 
-## License
-
-[ISC](LICENSE).
+[ISC license](LICENSE)
